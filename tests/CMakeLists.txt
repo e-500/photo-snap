@@ -145,3 +145,23 @@ target_link_libraries(photo-snap-phase7-tests
 )
 
 add_test(NAME photo-snap-phase7-benchmarks COMMAND photo-snap-phase7-tests)
+
+add_executable(photo-snap-crop-overlay-tests
+    crop_overlay_test.cpp
+    ../src/ui/CropOverlay.cpp
+    ../src/ui/CropOverlay.h
+)
+
+target_include_directories(photo-snap-crop-overlay-tests
+    PRIVATE ${CMAKE_SOURCE_DIR}/src
+)
+target_link_libraries(photo-snap-crop-overlay-tests
+    PRIVATE
+        Qt${QT_VERSION_MAJOR}::Widgets
+        Qt${QT_VERSION_MAJOR}::Test
+)
+
+add_test(NAME photo-snap-crop-overlay COMMAND photo-snap-crop-overlay-tests)
+set_tests_properties(photo-snap-crop-overlay PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+)

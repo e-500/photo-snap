@@ -12,6 +12,9 @@ constexpr int HandleSize = 12;
 CropOverlay::CropOverlay(QWidget *parent)
     : QWidget(parent)
 {
+    setAttribute(Qt::WA_TranslucentBackground);
+    setAttribute(Qt::WA_NoSystemBackground);
+    setAutoFillBackground(false);
     setAttribute(Qt::WA_TransparentForMouseEvents, false);
     setMouseTracking(true);
     resetSelection();
@@ -97,10 +100,13 @@ void CropOverlay::paintEvent(QPaintEvent *)
 {
     QPainter painter(this);
     const QRect selection = selectionPixels();
-    painter.fillRect(QRect(0, 0, width(), height()), QColor(0, 0, 0, 96));
-    painter.setCompositionMode(QPainter::CompositionMode_Clear);
-    painter.fillRect(selection, Qt::transparent);
-    painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+    const QColor maskColor(0, 0, 0, 96);
+    const int right = selection.right() + 1;
+    const int bottom = selection.bottom() + 1;
+    painter.fillRect(QRect(0, 0, width(), selection.top()), maskColor);
+    painter.fillRect(QRect(0, bottom, width(), height() - bottom), maskColor);
+    painter.fillRect(QRect(0, selection.top(), selection.left(), selection.height()), maskColor);
+    painter.fillRect(QRect(right, selection.top(), width() - right, selection.height()), maskColor);
 
     painter.setPen(QPen(QColor(255, 255, 255, 230), 1));
     painter.drawRect(selection);
