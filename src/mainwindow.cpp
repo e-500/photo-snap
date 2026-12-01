@@ -148,8 +148,12 @@ MainWindow::MainWindow(QWidget *parent)
     setMinimumSize(520, 360);
     auto *centralWidget = new QWidget(this);
     m_view = new PhotoView(centralWidget);
-    m_cropOverlay = new CropOverlay(m_view->viewport());
+    m_cropOverlay = new CropOverlay(m_view);
     m_cropOverlay->hide();
+    connect(m_cropOverlay, &CropOverlay::cropRectChanged, this, [this] {
+        if (m_cropOverlay->isVisible())
+            m_view->setCropViewportRect(cropRectInViewport());
+    });
     setCentralWidget(centralWidget);
     m_adjustmentPanel = nullptr;
     m_undoStack = new QUndoStack(this);
@@ -218,20 +222,15 @@ MainWindow::MainWindow(QWidget *parent)
     m_cropRatio->addItem(QStringLiteral("4:3"), 4.0 / 3.0);
     m_cropRatio->addItem(QStringLiteral("3:2"), 3.0 / 2.0);
     m_cropRatio->addItem(QStringLiteral("16:9"), 16.0 / 9.0);
+    m_cropRatio->addItem(QStringLiteral("3:4"), 3.0 / 4.0);
+    m_cropRatio->addItem(QStringLiteral("2:3"), 2.0 / 3.0);
+    m_cropRatio->addItem(QStringLiteral("9:16"), 9.0 / 16.0);
+    m_cropRatio->setCurrentIndex(2);
+    m_cropRatio->setToolTip(tr("Crop aspect ratio"));
     m_cropRatio->setVisible(false);
     imageTitleLayout->addWidget(m_cropRatio);
     connect(m_cropRatio, qOverload<int>(&QComboBox::currentIndexChanged),
-            this, [this](int index) {
-        double ratio = m_cropRatio->itemData(index).toDouble();
-        if (ratio < 0.0) {
-            const QImage preview = ImageTransform::rotate(
-                m_document.originalImage(), m_document.adjustments().rotation);
-            ratio = preview.isNull()
-                ? 0.0
-                : qreal(preview.width()) / preview.height();
-        }
-        m_cropOverlay->setAspectRatio(ratio);
-    });
+            this, &MainWindow::setCropAspectRatio);
     m_applyCropButton = new QToolButton(imageTitleBar);
     m_applyCropButton->setAutoRaise(true);
     m_applyCropButton->setDefaultAction(m_confirmCropAction);
@@ -242,15 +241,6 @@ MainWindow::MainWindow(QWidget *parent)
     m_cancelCropButton->setDefaultAction(m_cancelCropAction);
     m_cancelCropButton->setVisible(false);
     imageTitleLayout->addWidget(m_cancelCropButton);
-    connect(m_cropOverlay, &CropOverlay::confirmed, this, &MainWindow::confirmCrop);
-    connect(m_cropOverlay, &CropOverlay::cancelled, this, &MainWindow::cancelCrop);
-    connect(m_cropOverlay, &CropOverlay::cropChanged, this, [this](const QRectF &rect) {
-        m_document.setCropRect(rect);
-        PreviewRenderer renderer;
-        m_originalPixmap = QPixmap::fromImage(renderer.render(
-            m_document.originalImage(), m_document.adjustments()));
-        m_view->setPhoto(m_originalPixmap);
-    });
     imageTitleLayout->addWidget(copyButton);
     imageTitleLayout->addWidget(m_editExifButton);
     imageTitleLayout->addStretch(1);
@@ -594,6 +584,15 @@ void MainWindow::openImage(const QString &path)
         return;
     }
 
+    if (m_cropOverlay->isVisible()) {
+        m_cropOverlay->hide();
+        m_view->clearCropViewportRect();
+        m_cropRatio->setVisible(false);
+        m_applyCropButton->setVisible(false);
+        m_cancelCropButton->setVisible(false);
+        setCropModeControlsEnabled(true);
+    }
+
     m_currentPath = QFileInfo(path).absoluteFilePath();
     m_editExifButton->setEnabled(true);
     m_copyAction->setEnabled(true);
@@ -606,6 +605,8 @@ void MainWindow::openImage(const QString &path)
         m_rotationSpin->setValue(0.0);
     if (m_cropOverlay)
         m_cropOverlay->hide();
+    if (m_cropRatio)
+        m_cropRatio->setVisible(false);
     m_previewRenderer.clearCache();
     if (m_adjustmentPanel)
         m_adjustmentPanel->resetValues();
@@ -752,40 +753,99 @@ void MainWindow::toggleCrop()
         return;
     }
     m_cropBefore = m_document.adjustments();
-    m_cropOverlay->setGeometry(m_view->viewport()->rect());
-    m_cropOverlay->resetSelection();
+    m_cropOverlay->setGeometry(m_view->viewport()->geometry());
+    setCropAspectRatio(m_cropRatio->currentIndex());
+    const QImage rotatedImage = ImageTransform::rotate(
+        m_document.originalImage(), m_document.adjustments().rotation);
+    m_view->setPhoto(QPixmap::fromImage(rotatedImage));
     m_cropOverlay->show();
     m_cropOverlay->raise();
+    m_view->setCropViewportRect(cropRectInViewport());
+    m_view->fitPhotoToRect(cropRectInViewport());
+    m_cropRatio->setVisible(true);
     m_applyCropButton->setVisible(true);
     m_cancelCropButton->setVisible(true);
-    m_cropRatio->setVisible(true);
+    setCropModeControlsEnabled(false);
 }
 
 void MainWindow::confirmCrop()
 {
     if (!m_cropOverlay->isVisible())
         return;
-    pushAdjustment(tr("Crop"), AdjustmentCommand::CropId,
-                   m_cropBefore, m_document.adjustments());
+
+    const QImage rotatedImage = ImageTransform::rotate(
+        m_document.originalImage(), m_document.adjustments().rotation);
+    const QRectF cropViewportRect(cropRectInViewport());
+    const QRectF mappedCrop = m_view->viewportTransform().inverted().mapRect(cropViewportRect);
+    const QRectF imageRect(QPointF(0.0, 0.0), QSizeF(rotatedImage.size()));
+    if (!imageRect.contains(mappedCrop)) {
+        QMessageBox::information(
+            this, tr("Crop area outside photo"),
+            tr("Pan or zoom the photo until it completely covers the crop area."));
+        return;
+    }
+
+    ImageAdjustments after = m_document.adjustments();
+    after.cropRect = QRectF(mappedCrop.x() / rotatedImage.width(),
+                            mappedCrop.y() / rotatedImage.height(),
+                            mappedCrop.width() / rotatedImage.width(),
+                            mappedCrop.height() / rotatedImage.height());
     m_cropOverlay->hide();
+    m_view->clearCropViewportRect();
+    m_cropRatio->setVisible(false);
     m_applyCropButton->setVisible(false);
     m_cancelCropButton->setVisible(false);
-    m_cropRatio->setVisible(false);
+    setCropModeControlsEnabled(true);
+    pushAdjustment(tr("Crop"), AdjustmentCommand::CropId, m_cropBefore, after);
 }
 
 void MainWindow::cancelCrop()
 {
     if (m_cropOverlay->isVisible()) {
-        m_document.setAdjustments(m_cropBefore);
         PreviewRenderer renderer;
         m_originalPixmap = QPixmap::fromImage(renderer.render(
             m_document.originalImage(), m_document.adjustments()));
         m_view->setPhoto(m_originalPixmap);
     }
     m_cropOverlay->hide();
+    m_cropRatio->setVisible(false);
     m_applyCropButton->setVisible(false);
     m_cancelCropButton->setVisible(false);
-    m_cropRatio->setVisible(false);
+    setCropModeControlsEnabled(true);
+}
+
+void MainWindow::setCropModeControlsEnabled(bool enabled)
+{
+    m_rotateAction->setEnabled(enabled);
+    m_rotateLeftAction->setEnabled(enabled);
+    m_resetRotationAction->setEnabled(enabled);
+    m_rotationSpin->setEnabled(enabled);
+    m_fitAction->setEnabled(enabled);
+    m_cropAction->setEnabled(enabled);
+    m_adjustmentPanel->setEnabled(enabled);
+}
+
+void MainWindow::setCropAspectRatio(int index)
+{
+    if (index < 0)
+        return;
+
+    double ratio = m_cropRatio->itemData(index).toDouble();
+    if (ratio < 0.0) {
+        const QImage rotatedImage = ImageTransform::rotate(
+            m_document.originalImage(), m_document.adjustments().rotation);
+        ratio = rotatedImage.isNull()
+            ? 1.0
+            : qreal(rotatedImage.width()) / rotatedImage.height();
+    }
+    m_cropOverlay->setAspectRatio(ratio);
+}
+
+QRect MainWindow::cropRectInViewport() const
+{
+    const QRect cropRect = m_cropOverlay->cropRect();
+    return QRect(m_cropOverlay->mapTo(m_view->viewport(), cropRect.topLeft()),
+                 cropRect.size());
 }
 
 void MainWindow::schedulePreview()

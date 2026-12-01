@@ -36,6 +36,9 @@ public:
     void setPhoto(const QPixmap &pixmap);
     void clearPhoto();
     void fitPhoto();
+    void fitPhotoToRect(const QRect &viewportRect);
+    void setCropViewportRect(const QRect &viewportRect);
+    void clearCropViewportRect();
     void showActualSize();
     void zoomIn();
     void zoomOut();
@@ -56,9 +59,14 @@ protected:
 
 private:
     void applyZoom(qreal factor);
+    void updateCropSceneRect();
 
     QGraphicsScene *m_scene = nullptr;
     QGraphicsPixmapItem *m_photoItem = nullptr;
     qreal m_zoom = 1.0;
     bool m_fitToWindow = true;
+    QRect m_cropViewportRect;
+    bool m_cropPanBoundsActive = false;
+    Qt::ScrollBarPolicy m_previousHorizontalScrollBarPolicy = Qt::ScrollBarAsNeeded;
+    Qt::ScrollBarPolicy m_previousVerticalScrollBarPolicy = Qt::ScrollBarAsNeeded;
 };

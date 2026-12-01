@@ -148,6 +148,8 @@ add_test(NAME photo-snap-phase7-benchmarks COMMAND photo-snap-phase7-tests)
 
 add_executable(photo-snap-crop-overlay-tests
     crop_overlay_test.cpp
+    ../src/photoview.cpp
+    ../src/photoview.h
     ../src/ui/CropOverlay.cpp
     ../src/ui/CropOverlay.h
 )

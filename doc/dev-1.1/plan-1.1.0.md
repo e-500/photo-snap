@@ -153,18 +153,20 @@ Rendere `ImageTransform` e il crop disponibili in anteprima senza modificare l'i
 2. Aggiungere rotazioni rapide +90°, -90° e reset.
 3. Sostituire la trasformazione cumulativa attuale con un parametro numerico applicato all'immagine originale.
 4. Aggiungere il controllo dello slider senza pixel permanenti durante il trascinamento.
-5. Implementare `CropOverlay` con selezione, spostamento e otto maniglie.
-6. Supportare rapporti Originale, 1:1, 4:3, 3:2, 16:9 e Libero.
-7. Memorizzare il crop come `QRectF` normalizzato rispetto all'immagine originale.
-8. Confermare e annullare il crop separatamente dal rimanente stato documento.
-9. Definire e testare la conversione delle coordinate immagine/widget con zoom, pan e rotazione.
+5. Implementare un riquadro di crop quadrato, fisso e centrato nella vista.
+6. Durante il crop, lasciare che trascinamento e rotella agiscano sull'immagine sottostante per pan e zoom; il riquadro non si sposta e non si ridimensiona.
+7. Mostrare l'area interna del riquadro senza maschera scura e attenuare solo l'esterno.
+8. Memorizzare il crop come `QRectF` normalizzato rispetto all'immagine ruotata di riferimento.
+9. Confermare e annullare il crop separatamente dal rimanente stato documento.
+10. Definire e testare la conversione delle coordinate immagine/widget con zoom, pan e rotazione.
 
 ### Test
 
 - rotazione 90°, -90° e 180°;
 - precisione 0,1°;
-- crop centrale e rapporti predefiniti;
-- crop invariato al resize del widget;
+- riquadro quadrato centrato e non interattivo;
+- crop confermato dopo pan e zoom dell'immagine;
+- riquadro invariato durante pan e zoom;
 - rotazione seguita da crop produce lo stesso risultato in preview;
 - l'immagine originale resta invariata.
 

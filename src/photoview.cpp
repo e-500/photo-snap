@@ -48,9 +48,12 @@ PhotoView::PhotoView(QWidget *parent)
 
 void PhotoView::setPhoto(const QPixmap &pixmap)
 {
+    clearCropViewportRect();
     m_scene->clear();
     m_photoItem = m_scene->addPixmap(pixmap);
     m_photoItem->setTransformationMode(Qt::SmoothTransformation);
+    m_cropViewportRect = {};
+    m_cropPanBoundsActive = false;
     m_scene->setSceneRect(m_photoItem->boundingRect());
     m_fitToWindow = true;
     fitPhoto();
@@ -58,10 +61,13 @@ void PhotoView::setPhoto(const QPixmap &pixmap)
 
 void PhotoView::clearPhoto()
 {
+    clearCropViewportRect();
     m_scene->clear();
     m_photoItem = nullptr;
     resetTransform();
     m_zoom = 1.0;
+    m_cropViewportRect = {};
+    m_cropPanBoundsActive = false;
     emit zoomChanged(m_zoom);
     viewport()->update();
 }
@@ -88,10 +94,103 @@ void PhotoView::fitPhoto()
     if (!hasPhoto())
         return;
 
+    clearCropViewportRect();
+    m_cropViewportRect = {};
+    m_cropPanBoundsActive = false;
+    m_scene->setSceneRect(m_photoItem->boundingRect());
     m_fitToWindow = true;
     fitInView(m_photoItem, Qt::KeepAspectRatio);
     m_zoom = transform().m11();
     emit zoomChanged(m_zoom);
+}
+
+void PhotoView::fitPhotoToRect(const QRect &viewportRect)
+{
+    if (!hasPhoto() || viewportRect.isEmpty())
+        return;
+
+    const QRectF imageRect = m_photoItem->boundingRect();
+    if (imageRect.isEmpty())
+        return;
+
+    m_fitToWindow = false;
+    resetTransform();
+    const qreal factor = std::clamp(qMax(
+        viewportRect.width() / imageRect.width(),
+        viewportRect.height() / imageRect.height()),
+        qreal(0.05), qreal(32.0));
+    scale(factor, factor);
+    m_zoom = factor;
+    centerOn(m_photoItem);
+    setCropViewportRect(viewportRect);
+    emit zoomChanged(m_zoom);
+}
+
+void PhotoView::setCropViewportRect(const QRect &viewportRect)
+{
+    if (!hasPhoto() || viewportRect.isEmpty())
+        return;
+
+    if (!m_cropPanBoundsActive) {
+        m_previousHorizontalScrollBarPolicy = horizontalScrollBarPolicy();
+        m_previousVerticalScrollBarPolicy = verticalScrollBarPolicy();
+        m_cropPanBoundsActive = true;
+        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    }
+
+    const QRect boundedRect = viewportRect.intersected(viewport()->rect());
+    if (boundedRect.isEmpty())
+        return;
+
+    m_cropViewportRect = boundedRect;
+    updateCropSceneRect();
+}
+
+void PhotoView::clearCropViewportRect()
+{
+    if (!m_cropPanBoundsActive)
+        return;
+
+    const QPointF viewportCenterScene = viewportTransform().inverted().map(
+        QPointF(viewport()->width() / 2.0, viewport()->height() / 2.0));
+    m_cropViewportRect = {};
+    m_cropPanBoundsActive = false;
+    if (hasPhoto()) {
+        m_scene->setSceneRect(m_photoItem->boundingRect());
+    }
+    setHorizontalScrollBarPolicy(m_previousHorizontalScrollBarPolicy);
+    setVerticalScrollBarPolicy(m_previousVerticalScrollBarPolicy);
+    if (hasPhoto())
+        centerOn(viewportCenterScene);
+}
+
+void PhotoView::updateCropSceneRect()
+{
+    if (!m_cropPanBoundsActive || !hasPhoto())
+        return;
+
+    const qreal scaleFactor = transform().m11();
+    if (scaleFactor <= 0.0)
+        return;
+
+    const QRect cropRect = m_cropViewportRect.intersected(viewport()->rect());
+    if (cropRect.isEmpty())
+        return;
+
+    const QPointF viewportCenterScene = viewportTransform().inverted().map(
+        QPointF(viewport()->width() / 2.0, viewport()->height() / 2.0));
+    const QRectF imageRect = m_photoItem->boundingRect();
+    const qreal leftMargin = cropRect.left() / scaleFactor;
+    const qreal topMargin = cropRect.top() / scaleFactor;
+    const qreal rightMargin =
+        (viewport()->width() - cropRect.x() - cropRect.width()) / scaleFactor;
+    const qreal bottomMargin =
+        (viewport()->height() - cropRect.y() - cropRect.height()) / scaleFactor;
+
+    m_scene->setSceneRect(
+        imageRect.adjusted(-leftMargin, -topMargin, rightMargin, bottomMargin));
+    centerOn(viewportCenterScene);
 }
 
 void PhotoView::showActualSize()
@@ -101,6 +200,8 @@ void PhotoView::showActualSize()
     m_fitToWindow = false;
     resetTransform();
     m_zoom = 1.0;
+    if (m_cropPanBoundsActive)
+        updateCropSceneRect();
     emit zoomChanged(m_zoom);
     centerOn(m_photoItem);
 }
@@ -130,6 +231,8 @@ void PhotoView::applyZoom(qreal factor)
     const qreal ratio = clamped / m_zoom;
     scale(ratio, ratio);
     m_zoom = clamped;
+    if (m_cropPanBoundsActive)
+        updateCropSceneRect();
     emit zoomChanged(m_zoom);
 }
 
@@ -138,6 +241,8 @@ void PhotoView::resizeEvent(QResizeEvent *event)
     QGraphicsView::resizeEvent(event);
     if (m_fitToWindow)
         fitPhoto();
+    else if (m_cropPanBoundsActive)
+        updateCropSceneRect();
 }
 
 void PhotoView::wheelEvent(QWheelEvent *event)

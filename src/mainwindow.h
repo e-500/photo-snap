@@ -87,6 +87,9 @@ private:
                         const ImageAdjustments &after);
     void updateDocumentTitle();
     void syncAdjustmentPanel();
+    QRect cropRectInViewport() const;
+    void setCropAspectRatio(int index);
+    void setCropModeControlsEnabled(bool enabled);
     QStringList imagesInCurrentFolder() const;
     QString imageFilter() const;
 
