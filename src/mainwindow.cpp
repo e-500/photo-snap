@@ -347,7 +347,7 @@ void MainWindow::createDetailPanels()
             this, &MainWindow::rotateCounterClockwise);
     rotateLayout->addWidget(rotateLeft);
     m_rotationSlider = new QSlider(Qt::Horizontal, rotatePanel);
-    m_rotationSlider->setRange(0, 90);
+    m_rotationSlider->setRange(-60, 60);
     m_rotationSlider->setTickInterval(15);
     m_rotationSlider->setTickPosition(QSlider::TicksBelow);
     m_rotationSlider->setMinimumWidth(240);
@@ -835,8 +835,11 @@ void MainWindow::rotateImage()
     if (m_activePanel != DetailPanel::Rotate)
         activatePanel(DetailPanel::Rotate);
     m_rotationBase = ImageTransform::addQuarterTurn(m_rotationBase);
-    m_pendingAdjustments.rotation = ImageTransform::normalizeRotation(
-        m_rotationBase + m_rotationSlider->value());
+    m_pendingAdjustments.rotation = m_rotationBase;
+    m_applyingAdjustmentState = true;
+    m_rotationSlider->setValue(0);
+    m_applyingAdjustmentState = false;
+    m_rotationLabel->setText(QStringLiteral("0°"));
     updatePendingPreview();
 }
 
@@ -848,8 +851,11 @@ void MainWindow::rotateCounterClockwise()
     if (m_activePanel != DetailPanel::Rotate)
         activatePanel(DetailPanel::Rotate);
     m_rotationBase = ImageTransform::normalizeRotation(m_rotationBase - 90.0);
-    m_pendingAdjustments.rotation = ImageTransform::normalizeRotation(
-        m_rotationBase + m_rotationSlider->value());
+    m_pendingAdjustments.rotation = m_rotationBase;
+    m_applyingAdjustmentState = true;
+    m_rotationSlider->setValue(0);
+    m_applyingAdjustmentState = false;
+    m_rotationLabel->setText(QStringLiteral("0°"));
     updatePendingPreview();
 }
 
@@ -936,7 +942,7 @@ void MainWindow::beginEditSession()
     m_cropHasSelection = m_pendingAdjustments.cropRect != QRectF(0.0, 0.0, 1.0, 1.0);
 
     const double rotation = ImageTransform::normalizeRotation(m_pendingAdjustments.rotation);
-    m_rotationBase = qFloor(rotation / 90.0) * 90.0;
+    m_rotationBase = rotation;
     m_undoAction->setEnabled(false);
     m_redoAction->setEnabled(false);
     updateEditActionVisibility();
@@ -1124,8 +1130,10 @@ void MainWindow::syncAdjustmentPanel()
     m_adjustmentPanel->setValues(adjustments);
     const double rotation = ImageTransform::normalizeRotation(adjustments.rotation);
     if (!m_editSessionActive)
-        m_rotationBase = qFloor(rotation / 90.0) * 90.0;
-    const int fineAngle = qBound(0, qRound(rotation - m_rotationBase), 90);
+        m_rotationBase = rotation;
+    const int fineAngle = m_editSessionActive
+        ? qBound(-60, qRound(ImageTransform::normalizeRotation(rotation - m_rotationBase)), 60)
+        : 0;
     m_rotationSlider->setValue(fineAngle);
     m_rotationLabel->setText(QStringLiteral("%1°").arg(fineAngle));
     m_applyingAdjustmentState = false;
