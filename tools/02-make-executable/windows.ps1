@@ -3,7 +3,15 @@ $ErrorActionPreference = 'Stop'
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $outputDirectory = Join-Path $projectRoot 'output'
 $buildDirectory = Join-Path $outputDirectory 'build'
+$application = Join-Path $outputDirectory 'bin\photo-snap.exe'
 $null = New-Item -ItemType Directory -Force -Path $outputDirectory
+
+$runningApplications = Get-Process -Name 'photo-snap' -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -and $_.Path -ieq $application }
+if ($runningApplications) {
+    $processIds = ($runningApplications.Id -join ', ')
+    throw "Close Photo Snap before packaging; running process ID(s) $processIds are using $application."
+}
 
 $cmake = Get-Command cmake -ErrorAction SilentlyContinue
 if (-not $cmake) {
@@ -13,7 +21,6 @@ if (-not $cmake) {
 $configureArgs = @(
     '-S', $projectRoot,
     '-B', $buildDirectory,
-    '-DCMAKE_BUILD_TYPE=Release',
     '-DCMAKE_INSTALL_BINDIR=bin',
     "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY=$(Join-Path $buildDirectory 'runtime')",
     "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE=$(Join-Path $buildDirectory 'runtime')"
@@ -54,13 +61,19 @@ if ($LASTEXITCODE -ne 0) {
     throw "The build failed with exit code $LASTEXITCODE."
 }
 
+$runningApplications = Get-Process -Name 'photo-snap' -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -and $_.Path -ieq $application }
+if ($runningApplications) {
+    $processIds = ($runningApplications.Id -join ', ')
+    throw "Close Photo Snap before packaging; running process ID(s) $processIds are using $application."
+}
+
 Write-Host 'Installing and deploying Qt runtime files...'
 & cmake --install $buildDirectory --config Release --prefix $outputDirectory
 if ($LASTEXITCODE -ne 0) {
     throw "Install or Qt runtime deployment failed with exit code $LASTEXITCODE."
 }
 
-$application = Join-Path $outputDirectory 'bin\photo-snap.exe'
 $scanner = Join-Path $outputDirectory 'bin\photo-snap-cache-scanner.exe'
 if (-not (Test-Path -LiteralPath $application)) {
     throw "Build completed, but the executable was not found at $application."
@@ -81,10 +94,10 @@ if (-not $deploymentConfigured) {
     $deployTool = if ($qtPrefix) { Join-Path $qtPrefix 'bin\windeployqt.exe' }
     $deployCommand = Get-Command windeployqt -ErrorAction SilentlyContinue
     if ($deployTool -and (Test-Path -LiteralPath $deployTool)) {
-        & $deployTool --release $application
+        & $deployTool --release --qmldir (Join-Path $projectRoot 'resources\qml') $application
     }
     elseif ($deployCommand) {
-        & $deployCommand.Source --release $application
+        & $deployCommand.Source --release --qmldir (Join-Path $projectRoot 'resources\qml') $application
     }
     else {
         throw 'Qt deployment support is unavailable. Use Qt 6.3 or newer, or install windeployqt for the selected Qt kit.'

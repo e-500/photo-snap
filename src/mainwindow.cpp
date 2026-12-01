@@ -22,9 +22,15 @@
 #include "cachebrowserwindow.h"
 #include "imagemetadata.h"
 #include "language.h"
+#include "core/PreviewRenderer.h"
+#include "core/ImageTransform.h"
+#include "ui/AdjustmentPanel.h"
+#include "commands/AdjustmentCommand.h"
+#include "core/ImageExporter.h"
 
 #include <QAction>
 #include <QApplication>
+#include <QButtonGroup>
 #include <QClipboard>
 #include <QCheckBox>
 #include <QComboBox>
@@ -57,6 +63,9 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QStandardPaths>
+#include <QSlider>
+#include <QStackedWidget>
+#include <QSpinBox>
 #include <QStatusBar>
 #include <QStyle>
 #include <QSettings>
@@ -65,6 +74,7 @@
 #include <QToolButton>
 #include <QtMath>
 #include <QUrl>
+#include <QUndoStack>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 
@@ -83,6 +93,88 @@ QIcon copyIcon()
     painter.setBrush(Qt::NoBrush);
     painter.drawRoundedRect(QRectF(7.5, 2.5, 9, 11), 1.2, 1.2);
     painter.drawRoundedRect(QRectF(3.5, 6.5, 9, 11), 1.2, 1.2);
+    return QIcon(pixmap);
+}
+
+QIcon booksIcon()
+{
+    QPixmap pixmap(20, 20);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(QPen(QApplication::palette().color(QPalette::ButtonText), 1.4));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRoundedRect(QRectF(2.5, 4, 5, 12), 1, 1);
+    painter.drawLine(QPointF(5, 4.5), QPointF(5, 15.5));
+    painter.drawRoundedRect(QRectF(7.5, 3, 5, 13), 1, 1);
+    painter.drawLine(QPointF(10, 3.5), QPointF(10, 15.5));
+    painter.drawRoundedRect(QRectF(12.5, 5, 5, 11), 1, 1);
+    painter.drawLine(QPointF(15, 5.5), QPointF(15, 15.5));
+    return QIcon(pixmap);
+}
+
+QIcon rotationArrowIcon(bool left)
+{
+    QPixmap pixmap(20, 20);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(QPen(QApplication::palette().color(QPalette::ButtonText), 1.8,
+                        Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(Qt::NoBrush);
+
+    QPainterPath path;
+    path.moveTo(6, 5);
+    path.cubicTo(13, 3, 16, 7, 15, 11);
+    path.cubicTo(14, 15, 10, 17, 7, 15);
+    painter.drawPath(path);
+
+    QPolygonF arrowHead;
+    arrowHead << QPointF(3, 5) << QPointF(7, 2.5) << QPointF(7, 7.5);
+    painter.setBrush(QApplication::palette().color(QPalette::ButtonText));
+    painter.drawPolygon(arrowHead);
+    painter.end();
+
+    if (!left)
+        pixmap = pixmap.transformed(QTransform(-1, 0, 0, 1, 20, 0));
+    return QIcon(pixmap);
+}
+
+QIcon cropIcon()
+{
+    QPixmap pixmap(20, 20);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(QPen(QApplication::palette().color(QPalette::ButtonText), 1.8,
+                        Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    QPainterPath path;
+    path.moveTo(6, 3);
+    path.lineTo(6, 14);
+    path.lineTo(17, 14);
+    path.moveTo(3, 6);
+    path.lineTo(14, 6);
+    path.lineTo(14, 17);
+    painter.drawPath(path);
+    return QIcon(pixmap);
+}
+
+QIcon adjustIcon()
+{
+    QPixmap pixmap(20, 20);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const QColor color = QApplication::palette().color(QPalette::ButtonText);
+    painter.setPen(QPen(color, 1.8, Qt::SolidLine, Qt::RoundCap));
+    painter.drawLine(QPointF(3, 5), QPointF(17, 5));
+    painter.drawLine(QPointF(3, 10), QPointF(17, 10));
+    painter.drawLine(QPointF(3, 15), QPointF(17, 15));
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(color);
+    painter.drawEllipse(QPointF(8, 5), 2, 2);
+    painter.drawEllipse(QPointF(13, 10), 2, 2);
+    painter.drawEllipse(QPointF(6, 15), 2, 2);
     return QIcon(pixmap);
 }
 
@@ -130,6 +222,15 @@ QIcon settingsIcon()
     return QIcon(pixmap);
 }
 
+bool cropRectsNearlyEqual(const QRectF &first, const QRectF &second)
+{
+    constexpr qreal tolerance = 0.00000001;
+    return qAbs(first.x() - second.x()) <= tolerance
+        && qAbs(first.y() - second.y()) <= tolerance
+        && qAbs(first.width() - second.width()) <= tolerance
+        && qAbs(first.height() - second.height()) <= tolerance;
+}
+
 } // namespace
 
 MainWindow::MainWindow(QWidget *parent)
@@ -141,6 +242,8 @@ MainWindow::MainWindow(QWidget *parent)
     auto *centralWidget = new QWidget(this);
     m_view = new PhotoView(centralWidget);
     setCentralWidget(centralWidget);
+    m_adjustmentPanel = nullptr;
+    m_undoStack = new QUndoStack(this);
 
     createActions();
     createToolbar();
@@ -150,48 +253,110 @@ MainWindow::MainWindow(QWidget *parent)
     centralLayout->setSpacing(0);
     auto *imageTitleBar = new QWidget(centralWidget);
     auto *imageTitleLayout = new QHBoxLayout(imageTitleBar);
-    imageTitleLayout->setContentsMargins(8, 2, 4, 2);
+    imageTitleLayout->setContentsMargins(8, 2, 8, 2);
+    imageTitleLayout->setSpacing(4);
+    m_rotatePanelButton = new QToolButton(imageTitleBar);
+    m_rotatePanelButton->setAutoRaise(true);
+    m_rotatePanelButton->setIcon(rotationArrowIcon(false));
+    m_rotatePanelButton->setText(tr("Rotate"));
+    m_rotatePanelButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_rotatePanelButton->setEnabled(false);
+    connect(m_rotatePanelButton, &QToolButton::clicked, this, [this]() {
+        activatePanel(m_activePanel == DetailPanel::Rotate
+                          ? DetailPanel::None : DetailPanel::Rotate);
+    });
+    imageTitleLayout->addWidget(m_rotatePanelButton);
+    m_cropPanelButton = new QToolButton(imageTitleBar);
+    m_cropPanelButton->setAutoRaise(true);
+    m_cropPanelButton->setIcon(cropIcon());
+    m_cropPanelButton->setText(tr("Crop"));
+    m_cropPanelButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_cropPanelButton->setEnabled(false);
+    connect(m_cropPanelButton, &QToolButton::clicked, this, &MainWindow::toggleCrop);
+    imageTitleLayout->addWidget(m_cropPanelButton);
+    m_adjustPanelButton = new QToolButton(imageTitleBar);
+    m_adjustPanelButton->setAutoRaise(true);
+    m_adjustPanelButton->setIcon(adjustIcon());
+    m_adjustPanelButton->setText(tr("Adjust"));
+    m_adjustPanelButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_adjustPanelButton->setEnabled(false);
+    connect(m_adjustPanelButton, &QToolButton::clicked, this, [this]() {
+        activatePanel(m_activePanel == DetailPanel::Adjust
+                          ? DetailPanel::None : DetailPanel::Adjust);
+    });
+    imageTitleLayout->addWidget(m_adjustPanelButton);
     m_editExifButton = new QToolButton(imageTitleBar);
     m_editExifButton->setAutoRaise(true);
     m_editExifButton->setIcon(editTimestampIcon());
-    m_editExifButton->setText(tr("Edit metadata"));
+    m_editExifButton->setText(tr("Metadata"));
     m_editExifButton->setEnabled(false);
     m_editExifButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     connect(m_editExifButton, &QToolButton::clicked, this, &MainWindow::editExif);
-    m_libraryButton = new QToolButton(imageTitleBar);
-    m_libraryButton->setAutoRaise(true);
-    m_libraryButton->setText(tr("Open library"));
-    connect(m_libraryButton, &QToolButton::clicked, m_cachedImagesAction, &QAction::trigger);
+    imageTitleLayout->addWidget(m_editExifButton);
+    imageTitleLayout->addStretch(1);
+    m_confirmButton = new QToolButton(imageTitleBar);
+    m_confirmButton->setAutoRaise(true);
+    m_confirmButton->setDefaultAction(m_confirmAction);
+    m_confirmButton->setVisible(false);
+    imageTitleLayout->addWidget(m_confirmButton);
+    m_cancelButton = new QToolButton(imageTitleBar);
+    m_cancelButton->setAutoRaise(true);
+    m_cancelButton->setDefaultAction(m_cancelAction);
+    m_cancelButton->setVisible(false);
+    imageTitleLayout->addWidget(m_cancelButton);
+    auto *copyButton = new QToolButton(imageTitleBar);
+    copyButton->setAutoRaise(true);
+    copyButton->setDefaultAction(m_copyAction);
+    imageTitleLayout->addWidget(copyButton);
     m_settingsButton = new QToolButton(imageTitleBar);
     m_settingsButton->setAutoRaise(true);
     m_settingsButton->setIcon(settingsIcon());
     m_settingsButton->setText(tr("Settings"));
     m_settingsButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     connect(m_settingsButton, &QToolButton::clicked, this, &MainWindow::openSettings);
-    auto *copyButton = new QToolButton(imageTitleBar);
-    copyButton->setAutoRaise(true);
-    copyButton->setDefaultAction(m_copyAction);
-    copyButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    copyButton->setText(tr("Copy"));
-    auto *rotateButton = new QToolButton(imageTitleBar);
-    rotateButton->setAutoRaise(true);
-    rotateButton->setDefaultAction(m_rotateAction);
-    rotateButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    imageTitleLayout->addWidget(rotateButton);
-    imageTitleLayout->addWidget(copyButton);
-    imageTitleLayout->addWidget(m_editExifButton);
-    imageTitleLayout->addStretch(1);
     imageTitleLayout->addWidget(m_settingsButton);
+    m_libraryButton = new QToolButton(imageTitleBar);
+    m_libraryButton->setAutoRaise(true);
+    m_libraryButton->setIcon(booksIcon());
+    m_libraryButton->setText(tr("Open library"));
+    m_libraryButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    connect(m_libraryButton, &QToolButton::clicked, m_cachedImagesAction, &QAction::trigger);
     imageTitleLayout->addWidget(m_libraryButton);
     centralLayout->addWidget(imageTitleBar);
+    createDetailPanels();
+    centralLayout->addWidget(m_detailPanel);
     centralLayout->addWidget(m_view, 1);
+    connect(&m_document, &ImageDocument::adjustmentsChanged,
+            this, &MainWindow::schedulePreview);
+    connect(&m_document, &ImageDocument::documentChanged,
+            this, &MainWindow::updateDocumentTitle);
+    connect(&m_previewRenderer, &PreviewRenderer::previewReady,
+            this, [this](quint64 requestId, const QImage &preview) {
+        if (requestId != m_previewRequestId)
+            return;
+        m_originalPixmap = QPixmap::fromImage(preview);
+        if (!m_view->isCropMode())
+            m_view->setPhoto(m_originalPixmap);
+    });
 
     auto *fileMenu = menuBar()->addMenu(tr("&File"));
-    QAction *openAction = fileMenu->addAction(tr("&Open…"), this, &MainWindow::chooseImage, QKeySequence::Open);
+    QAction *openAction = new QAction(tr("&Open…"), this);
+    openAction->setShortcut(QKeySequence::Open);
+    connect(openAction, &QAction::triggered, this, &MainWindow::chooseImage);
+    fileMenu->addAction(openAction);
     addAction(openAction);
     fileMenu->addSeparator();
-    QAction *quitAction = fileMenu->addAction(tr("&Quit"), qApp, &QApplication::quit, QKeySequence::Quit);
+    fileMenu->addAction(m_exportAction);
+    fileMenu->addSeparator();
+    QAction *quitAction = new QAction(tr("&Quit"), this);
+    quitAction->setShortcut(QKeySequence::Quit);
+    connect(quitAction, &QAction::triggered, qApp, &QApplication::quit);
+    fileMenu->addAction(quitAction);
     addAction(quitAction);
+
+    auto *editMenu = menuBar()->addMenu(tr("&Edit"));
+    editMenu->addAction(m_undoAction);
+    editMenu->addAction(m_redoAction);
 
     auto *viewMenu = menuBar()->addMenu(tr("&View"));
     viewMenu->addAction(m_zoomInAction);
@@ -217,6 +382,8 @@ MainWindow::MainWindow(QWidget *parent)
     statusBar()->showMessage(tr("Open a photo to get started · Ctrl+O"));
 
     connect(m_view, &PhotoView::zoomChanged, this, &MainWindow::updateZoomLabel);
+    connect(m_view, &PhotoView::cropSelectionChanged,
+            this, &MainWindow::updateEditActionVisibility);
     connect(m_view, &PhotoView::clicked, this, [this]() {
         if (m_cacheBrowser)
             m_cacheBrowser->clearSelection();
@@ -226,6 +393,131 @@ MainWindow::MainWindow(QWidget *parent)
             openImage(paths.constFirst());
     });
     updateNavigationActions();
+}
+
+void MainWindow::createDetailPanels()
+{
+    m_detailPanel = new QStackedWidget(centralWidget());
+
+    auto *rotatePanel = new QWidget(m_detailPanel);
+    auto *rotateLayout = new QHBoxLayout(rotatePanel);
+    rotateLayout->setContentsMargins(12, 8, 12, 8);
+    auto *rotateLeft = new QToolButton(rotatePanel);
+    rotateLeft->setAutoRaise(true);
+    rotateLeft->setIcon(rotationArrowIcon(true));
+    rotateLeft->setToolTip(tr("Rotate left"));
+    connect(rotateLeft, &QToolButton::clicked,
+            this, &MainWindow::rotateCounterClockwise);
+    rotateLayout->addWidget(rotateLeft);
+    m_rotationSlider = new QSlider(Qt::Horizontal, rotatePanel);
+    m_rotationSlider->setRange(-60, 60);
+    m_rotationSlider->setTickInterval(15);
+    m_rotationSlider->setTickPosition(QSlider::TicksBelow);
+    m_rotationSlider->setMinimumWidth(240);
+    m_rotationSlider->setToolTip(tr("Fine rotation"));
+    rotateLayout->addWidget(m_rotationSlider, 1);
+    m_rotationLabel = new QLabel(QStringLiteral("0°"), rotatePanel);
+    m_rotationLabel->setMinimumWidth(44);
+    m_rotationLabel->setAlignment(Qt::AlignCenter);
+    rotateLayout->addWidget(m_rotationLabel);
+    auto *rotateRight = new QToolButton(rotatePanel);
+    rotateRight->setAutoRaise(true);
+    rotateRight->setIcon(rotationArrowIcon(false));
+    rotateRight->setToolTip(tr("Rotate right"));
+    connect(rotateRight, &QToolButton::clicked, this, &MainWindow::rotateImage);
+    rotateLayout->addWidget(rotateRight);
+    connect(m_rotationSlider, &QSlider::valueChanged, this, [this](int value) {
+        m_rotationLabel->setText(QStringLiteral("%1°").arg(value));
+        if (m_applyingAdjustmentState || !m_editSessionActive)
+            return;
+        m_pendingAdjustments.rotation =
+            ImageTransform::normalizeRotation(m_rotationBase + value);
+        updatePendingPreview();
+    });
+    m_detailPanel->addWidget(rotatePanel);
+
+    auto *cropPanel = new QWidget(m_detailPanel);
+    auto *cropLayout = new QHBoxLayout(cropPanel);
+    cropLayout->setContentsMargins(12, 8, 12, 8);
+    cropLayout->setSpacing(10);
+    m_cropRatioGroup = new QButtonGroup(this);
+    m_cropRatioGroup->setExclusive(true);
+    const auto addPreset = [this, cropPanel, cropLayout](const QString &label, qreal ratio,
+                                                        bool checked = false) {
+        auto *button = new QToolButton(cropPanel);
+        button->setText(label);
+        button->setCheckable(true);
+        button->setAutoRaise(true);
+        button->setChecked(checked);
+        m_cropRatioGroup->addButton(button);
+        cropLayout->addWidget(button);
+        connect(button, &QToolButton::toggled, this, [this, ratio](bool active) {
+            if (active)
+                setCropAspectRatio(ratio);
+        });
+    };
+    addPreset(QStringLiteral("1:1"), 1.0, true);
+    addPreset(QStringLiteral("4:3"), 4.0 / 3.0);
+    addPreset(QStringLiteral("3:2"), 3.0 / 2.0);
+    addPreset(QStringLiteral("16:9"), 16.0 / 9.0);
+    auto *separator = new QWidget(cropPanel);
+    separator->setFixedWidth(1);
+    separator->setMinimumHeight(24);
+    separator->setStyleSheet(QStringLiteral("background: palette(mid);"));
+    cropLayout->addWidget(separator);
+    addPreset(QStringLiteral("3:4"), 3.0 / 4.0);
+    addPreset(QStringLiteral("2:3"), 2.0 / 3.0);
+    addPreset(QStringLiteral("9:16"), 9.0 / 16.0);
+    cropLayout->addSpacing(8);
+    cropLayout->addWidget(new QLabel(tr("W"), cropPanel));
+    m_cropWidthSpin = new QSpinBox(cropPanel);
+    m_cropWidthSpin->setRange(1, 1000000);
+    m_cropWidthSpin->setSuffix(tr(" px"));
+    m_cropWidthSpin->setToolTip(tr("Crop output width in pixels"));
+    cropLayout->addWidget(m_cropWidthSpin);
+    cropLayout->addWidget(new QLabel(tr("H"), cropPanel));
+    m_cropHeightSpin = new QSpinBox(cropPanel);
+    m_cropHeightSpin->setRange(1, 1000000);
+    m_cropHeightSpin->setSuffix(tr(" px"));
+    m_cropHeightSpin->setToolTip(tr("Crop output height in pixels"));
+    cropLayout->addWidget(m_cropHeightSpin);
+    const auto setManualCropSize = [this]() {
+        if (m_applyingAdjustmentState || !m_view->isCropMode())
+            return;
+        m_cropRatioGroup->setExclusive(false);
+        for (QAbstractButton *button : m_cropRatioGroup->buttons())
+            button->setChecked(false);
+        m_cropRatioGroup->setExclusive(true);
+        if (m_view->setCropPixelSize(
+                QSize(m_cropWidthSpin->value(), m_cropHeightSpin->value()))) {
+            updateCropDimensionControls();
+        }
+    };
+    connect(m_cropWidthSpin, qOverload<int>(&QSpinBox::valueChanged),
+            this, [setManualCropSize](int) { setManualCropSize(); });
+    connect(m_cropHeightSpin, qOverload<int>(&QSpinBox::valueChanged),
+            this, [setManualCropSize](int) { setManualCropSize(); });
+    m_detailPanel->addWidget(cropPanel);
+
+    m_adjustmentPanel = new AdjustmentPanel(m_detailPanel);
+    m_detailPanel->addWidget(m_adjustmentPanel);
+    connect(m_adjustmentPanel, &AdjustmentPanel::brightnessChanged,
+            this, &MainWindow::setBrightness);
+    connect(m_adjustmentPanel, &AdjustmentPanel::contrastChanged,
+            this, &MainWindow::setContrast);
+    connect(m_adjustmentPanel, &AdjustmentPanel::saturationChanged,
+            this, &MainWindow::setSaturation);
+    connect(m_adjustmentPanel, &AdjustmentPanel::grayscaleChanged,
+            this, &MainWindow::setGrayscale);
+    connect(m_adjustmentPanel, &AdjustmentPanel::sepiaChanged,
+            this, &MainWindow::setSepia);
+    connect(m_adjustmentPanel, &AdjustmentPanel::temperatureChanged,
+            this, &MainWindow::setTemperature);
+    connect(m_adjustmentPanel, &AdjustmentPanel::sharpnessChanged,
+            this, &MainWindow::setSharpness);
+    connect(m_adjustmentPanel, &AdjustmentPanel::resetRequested,
+            this, &MainWindow::resetAdjustments);
+    m_detailPanel->hide();
 }
 
 void MainWindow::openSettings()
@@ -307,10 +599,33 @@ void MainWindow::createActions()
     m_rotateAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_R));
     connect(m_rotateAction, &QAction::triggered, this, &MainWindow::rotateImage);
 
+    m_rotateLeftAction = new QAction(tr("Rotate left"), this);
+    connect(m_rotateLeftAction, &QAction::triggered, this, &MainWindow::rotateCounterClockwise);
+
+    m_cropAction = new QAction(tr("Crop"), this);
+    connect(m_cropAction, &QAction::triggered, this, &MainWindow::toggleCrop);
+
+    m_confirmAction = new QAction(style->standardIcon(QStyle::SP_DialogApplyButton),
+                                  tr("Confirm edits"), this);
+    m_confirmAction->setEnabled(false);
+    m_confirmAction->setVisible(false);
+    connect(m_confirmAction, &QAction::triggered, this, &MainWindow::confirmEdits);
+
+    m_cancelAction = new QAction(style->standardIcon(QStyle::SP_DialogCancelButton),
+                                 tr("Cancel edits"), this);
+    m_cancelAction->setEnabled(false);
+    m_cancelAction->setVisible(false);
+    connect(m_cancelAction, &QAction::triggered, this, &MainWindow::cancelEdits);
+
     m_copyAction = new QAction(copyIcon(), tr("Copy"), this);
     m_copyAction->setShortcut(QKeySequence::Copy);
     m_copyAction->setEnabled(false);
     connect(m_copyAction, &QAction::triggered, this, &MainWindow::copyImageToClipboard);
+
+    m_exportAction = new QAction(tr("Export…"), this);
+    m_exportAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+E")));
+    m_exportAction->setEnabled(false);
+    connect(m_exportAction, &QAction::triggered, this, &MainWindow::exportImage);
 
     m_fullScreenAction = new QAction(tr("Full screen"), this);
     m_fullScreenAction->setShortcut(QKeySequence(Qt::Key_F11));
@@ -320,9 +635,26 @@ void MainWindow::createActions()
     connect(m_cachedImagesAction, &QAction::triggered, this, &MainWindow::showCachedImages);
     m_cachedImagesAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+B")));
 
+    m_undoAction = m_undoStack->createUndoAction(this, tr("Undo"));
+    m_undoAction->setShortcut(QKeySequence::Undo);
+    m_redoAction = m_undoStack->createRedoAction(this, tr("Redo"));
+    m_redoAction->setShortcut(QKeySequence::Redo);
+    connect(m_undoStack, &QUndoStack::indexChanged,
+            this, [this]() {
+        syncAdjustmentPanel();
+        updateDocumentTitle();
+        schedulePreview();
+    });
+    connect(m_undoStack, &QUndoStack::canUndoChanged,
+            this, &MainWindow::updateDocumentTitle);
+    connect(m_undoStack, &QUndoStack::canRedoChanged,
+            this, &MainWindow::updateDocumentTitle);
+
     for (QAction *action : {m_previousAction, m_nextAction, m_zoomInAction, m_zoomOutAction,
-                            m_fitAction, m_actualSizeAction, m_rotateAction, m_copyAction,
-                            m_fullScreenAction, m_cachedImagesAction})
+                            m_fitAction, m_actualSizeAction, m_rotateAction, m_rotateLeftAction,
+                            m_cropAction, m_confirmAction, m_cancelAction, m_copyAction,
+                            m_fullScreenAction, m_cachedImagesAction, m_exportAction,
+                            m_undoAction, m_redoAction})
         addAction(action);
 }
 
@@ -444,11 +776,57 @@ void MainWindow::openImage(const QString &path)
         return;
     }
 
+    if (m_editSessionActive) {
+        if (m_view->isCropMode() && !captureCropSelection())
+            return;
+        if (!(m_pendingAdjustments == m_editBaseline)) {
+            QMessageBox confirmation(this);
+            confirmation.setIcon(QMessageBox::Question);
+            confirmation.setWindowTitle(tr("Unconfirmed edits"));
+            confirmation.setText(
+                tr("Confirm or discard the current edits before opening another photo?"));
+            auto *confirmButton = confirmation.addButton(
+                tr("Confirm edits"), QMessageBox::AcceptRole);
+            auto *discardButton = confirmation.addButton(
+                tr("Discard edits"), QMessageBox::DestructiveRole);
+            auto *cancelButton = confirmation.addButton(
+                QMessageBox::Cancel);
+            confirmation.setDefaultButton(cancelButton);
+            confirmation.exec();
+            if (confirmation.clickedButton() == cancelButton)
+                return;
+            if (confirmation.clickedButton() == confirmButton) {
+                confirmEdits();
+                if (m_editSessionActive)
+                    return;
+            } else if (confirmation.clickedButton() == discardButton) {
+                cancelEdits();
+            } else {
+                return;
+            }
+        } else {
+            cancelEdits();
+        }
+    }
+
     m_currentPath = QFileInfo(path).absoluteFilePath();
     m_editExifButton->setEnabled(true);
+    m_rotatePanelButton->setEnabled(true);
+    m_cropPanelButton->setEnabled(true);
+    m_adjustPanelButton->setEnabled(true);
     m_copyAction->setEnabled(true);
+    m_exportAction->setEnabled(true);
     m_originalPixmap = QPixmap::fromImage(image);
-    m_rotation = 0;
+    m_document.setImage(image, m_currentPath);
+    m_undoStack->clear();
+    m_activePanel = DetailPanel::None;
+    m_detailPanel->hide();
+    updateEditActionVisibility();
+    m_previewRenderer.clearCache();
+    syncAdjustmentPanel();
+    PreviewRenderer renderer;
+    m_originalPixmap = QPixmap::fromImage(renderer.render(
+        m_document.originalImage(), m_document.adjustments()));
     m_view->setPhoto(m_originalPixmap);
     setWindowTitle(QStringLiteral("%1 — Photo Snap").arg(QFileInfo(m_currentPath).fileName()));
     QStringList details = {
@@ -514,11 +892,481 @@ void MainWindow::openNextImage()
 
 void MainWindow::rotateImage()
 {
-    if (m_originalPixmap.isNull())
+    if (m_document.originalImage().isNull())
         return;
-    m_rotation = (m_rotation + 90) % 360;
-    const QPixmap rotated = m_originalPixmap.transformed(QTransform().rotate(m_rotation), Qt::SmoothTransformation);
-    m_view->setPhoto(rotated);
+    beginEditSession();
+    if (m_activePanel != DetailPanel::Rotate)
+        activatePanel(DetailPanel::Rotate);
+    m_rotationBase = ImageTransform::addQuarterTurn(m_rotationBase);
+    m_pendingAdjustments.rotation = m_rotationBase;
+    m_applyingAdjustmentState = true;
+    m_rotationSlider->setValue(0);
+    m_applyingAdjustmentState = false;
+    m_rotationLabel->setText(QStringLiteral("0°"));
+    updatePendingPreview();
+}
+
+void MainWindow::rotateCounterClockwise()
+{
+    if (m_document.originalImage().isNull())
+        return;
+    beginEditSession();
+    if (m_activePanel != DetailPanel::Rotate)
+        activatePanel(DetailPanel::Rotate);
+    m_rotationBase = ImageTransform::normalizeRotation(m_rotationBase - 90.0);
+    m_pendingAdjustments.rotation = m_rotationBase;
+    m_applyingAdjustmentState = true;
+    m_rotationSlider->setValue(0);
+    m_applyingAdjustmentState = false;
+    m_rotationLabel->setText(QStringLiteral("0°"));
+    updatePendingPreview();
+}
+
+void MainWindow::toggleCrop()
+{
+    if (m_document.originalImage().isNull())
+        return;
+    activatePanel(m_activePanel == DetailPanel::Crop
+                      ? DetailPanel::None : DetailPanel::Crop);
+}
+
+void MainWindow::activatePanel(DetailPanel panel)
+{
+    if (m_document.originalImage().isNull())
+        return;
+
+    beginEditSession();
+    const DetailPanel previousPanel = m_activePanel;
+    if (previousPanel == DetailPanel::Crop) {
+        if (!captureCropSelection())
+            return;
+        m_view->setCropMode(false);
+    }
+
+    if (panel == DetailPanel::None) {
+        m_activePanel = DetailPanel::None;
+        m_detailPanel->hide();
+        if (previousPanel == DetailPanel::Crop)
+            updatePendingPreview();
+        return;
+    }
+
+    m_activePanel = panel;
+    const int panelIndex = panel == DetailPanel::Rotate ? 0
+        : panel == DetailPanel::Crop ? 1 : 2;
+    m_detailPanel->setCurrentIndex(panelIndex);
+    m_detailPanel->show();
+
+    if (panel == DetailPanel::Crop) {
+        const QImage rotatedImage = ImageTransform::rotate(
+            m_document.originalImage(), m_pendingAdjustments.rotation);
+        m_view->setPhoto(QPixmap::fromImage(rotatedImage));
+        m_view->setCropMode(true);
+        if (m_cropHasSelection) {
+            const QRectF cropRect(
+                m_pendingAdjustments.cropRect.x() * rotatedImage.width(),
+                m_pendingAdjustments.cropRect.y() * rotatedImage.height(),
+                m_pendingAdjustments.cropRect.width() * rotatedImage.width(),
+                m_pendingAdjustments.cropRect.height() * rotatedImage.height());
+            if (!m_view->setCropPhotoRect(cropRect)) {
+                QMessageBox::warning(this, tr("Could not restore crop"),
+                                     tr("The saved crop area is outside the rotated photo."));
+                m_view->setCropMode(false);
+                m_activePanel = DetailPanel::None;
+                m_detailPanel->hide();
+                return;
+            }
+            m_cropAspectRatio = cropRect.width() / cropRect.height();
+            m_cropRatioGroup->setExclusive(false);
+            for (QAbstractButton *button : m_cropRatioGroup->buttons())
+                button->setChecked(false);
+            m_cropRatioGroup->setExclusive(true);
+        } else {
+            m_view->setCropAspectRatio(m_cropAspectRatio);
+            m_view->fitPhotoToRect(m_view->cropViewportRectF());
+        }
+        updateCropDimensionControls();
+    } else if (previousPanel == DetailPanel::Crop) {
+        updatePendingPreview();
+    }
+
+    if (panel == DetailPanel::Rotate)
+        syncAdjustmentPanel();
+}
+
+void MainWindow::beginEditSession()
+{
+    if (m_editSessionActive || m_document.originalImage().isNull())
+        return;
+
+    m_editBaseline = m_document.adjustments();
+    m_pendingAdjustments = m_editBaseline;
+    m_editSessionActive = true;
+    m_cropHasSelection = m_pendingAdjustments.cropRect != QRectF(0.0, 0.0, 1.0, 1.0);
+
+    const double rotation = ImageTransform::normalizeRotation(m_pendingAdjustments.rotation);
+    m_rotationBase = rotation;
+    m_undoAction->setEnabled(false);
+    m_redoAction->setEnabled(false);
+    updateEditActionVisibility();
+    syncAdjustmentPanel();
+}
+
+void MainWindow::confirmEdits()
+{
+    if (!m_editSessionActive)
+        return;
+    if (m_view->isCropMode() && !captureCropSelection())
+        return;
+
+    const ImageAdjustments before = m_editBaseline;
+    const ImageAdjustments after = m_pendingAdjustments;
+    m_view->setCropMode(false);
+    m_editSessionActive = false;
+    m_activePanel = DetailPanel::None;
+    m_detailPanel->hide();
+    updateEditActionVisibility();
+    if (!(before == after)) {
+        m_undoStack->push(new AdjustmentCommand(
+            &m_document, before, after, tr("Edit photo"), -1));
+    } else {
+        schedulePreview();
+    }
+    m_undoAction->setEnabled(m_undoStack->canUndo());
+    m_redoAction->setEnabled(m_undoStack->canRedo());
+    syncAdjustmentPanel();
+    updateDocumentTitle();
+}
+
+void MainWindow::cancelEdits()
+{
+    if (!m_editSessionActive)
+        return;
+    m_view->setCropMode(false);
+    m_editSessionActive = false;
+    m_activePanel = DetailPanel::None;
+    m_pendingAdjustments = m_editBaseline;
+    m_detailPanel->hide();
+    updateEditActionVisibility();
+    m_undoAction->setEnabled(m_undoStack->canUndo());
+    m_redoAction->setEnabled(m_undoStack->canRedo());
+    syncAdjustmentPanel();
+    schedulePreview();
+}
+
+bool MainWindow::captureCropSelection()
+{
+    if (!m_view->isCropMode())
+        return true;
+
+    QRectF cropRect;
+    if (!currentCropRect(&cropRect)) {
+        QMessageBox::information(
+            this, tr("Crop area outside photo"),
+            tr("Pan or zoom the photo until it completely covers the crop area."));
+        return false;
+    }
+
+    if (!cropRectsNearlyEqual(cropRect, m_pendingAdjustments.cropRect))
+        m_pendingAdjustments.cropRect = cropRect;
+    m_cropHasSelection = true;
+    updateCropDimensionControls();
+    updateEditActionVisibility();
+    return true;
+}
+
+bool MainWindow::currentCropRect(QRectF *cropRect) const
+{
+    const QSize photoSize = m_view->photoSize();
+    if (!m_view->isCropMode() || photoSize.isEmpty())
+        return false;
+
+    QRectF boundedCrop = m_view->mapViewportRectToPhoto(
+        m_view->cropViewportRectF());
+    const QRectF imageRect{QPointF(), QSizeF(photoSize)};
+    constexpr qreal edgeTolerance = 0.000001;
+    if (boundedCrop.left() < -edgeTolerance
+        || boundedCrop.top() < -edgeTolerance
+        || boundedCrop.right() > imageRect.right() + edgeTolerance
+        || boundedCrop.bottom() > imageRect.bottom() + edgeTolerance)
+        return false;
+    if (qAbs(boundedCrop.left()) < edgeTolerance)
+        boundedCrop.setLeft(0.0);
+    if (qAbs(boundedCrop.top()) < edgeTolerance)
+        boundedCrop.setTop(0.0);
+    if (qAbs(boundedCrop.right() - imageRect.right()) < edgeTolerance)
+        boundedCrop.setRight(imageRect.right());
+    if (qAbs(boundedCrop.bottom() - imageRect.bottom()) < edgeTolerance)
+        boundedCrop.setBottom(imageRect.bottom());
+    if (boundedCrop.isEmpty())
+        return false;
+
+    if (cropRect) {
+        *cropRect = QRectF(
+            boundedCrop.x() / photoSize.width(),
+            boundedCrop.y() / photoSize.height(),
+            boundedCrop.width() / photoSize.width(),
+            boundedCrop.height() / photoSize.height());
+    }
+    return true;
+}
+
+void MainWindow::updateEditActionVisibility()
+{
+    bool hasChanges = false;
+    if (m_editSessionActive) {
+        ImageAdjustments current = m_pendingAdjustments;
+        if (m_view->isCropMode()) {
+            QRectF cropRect;
+            if (!currentCropRect(&cropRect)) {
+                hasChanges = true;
+            } else if (!cropRectsNearlyEqual(cropRect, current.cropRect)) {
+                current.cropRect = cropRect;
+            }
+        }
+        if (cropRectsNearlyEqual(current.cropRect, m_editBaseline.cropRect))
+            current.cropRect = m_editBaseline.cropRect;
+        hasChanges = hasChanges || !(current == m_editBaseline);
+    }
+
+    m_confirmAction->setVisible(hasChanges);
+    m_cancelAction->setVisible(hasChanges);
+    m_confirmAction->setEnabled(hasChanges);
+    m_cancelAction->setEnabled(hasChanges);
+    m_confirmButton->setVisible(hasChanges);
+    m_cancelButton->setVisible(hasChanges);
+}
+
+void MainWindow::setCropAspectRatio(qreal ratio)
+{
+    if (!m_view->isCropMode())
+        return;
+    m_cropAspectRatio = ratio;
+    m_view->setCropAspectRatio(ratio);
+    m_view->fitPhotoToRect(m_view->cropViewportRectF());
+    updateCropDimensionControls();
+}
+
+void MainWindow::updateCropDimensionControls()
+{
+    if (!m_view->isCropMode() || m_document.originalImage().isNull())
+        return;
+    const QImage rotatedImage = ImageTransform::rotate(
+        m_document.originalImage(), m_pendingAdjustments.rotation);
+    const QRectF crop = m_view->mapViewportRectToPhoto(m_view->cropViewportRectF());
+    m_applyingAdjustmentState = true;
+    m_cropWidthSpin->setRange(1, qMax(1, rotatedImage.width()));
+    m_cropHeightSpin->setRange(1, qMax(1, rotatedImage.height()));
+    if (!crop.isEmpty()) {
+        m_cropWidthSpin->setValue(qBound(1, qRound(crop.width()), rotatedImage.width()));
+        m_cropHeightSpin->setValue(qBound(1, qRound(crop.height()), rotatedImage.height()));
+    }
+    m_applyingAdjustmentState = false;
+}
+
+void MainWindow::updatePendingPreview()
+{
+    updateEditActionVisibility();
+    if (!m_editSessionActive || m_document.originalImage().isNull()
+        || m_view->isCropMode()) {
+        return;
+    }
+    m_previewRequestId = m_previewRenderer.requestPreview(
+        m_document.originalImage(), m_pendingAdjustments);
+}
+
+void MainWindow::schedulePreview()
+{
+    if (m_document.originalImage().isNull())
+        return;
+    m_previewRequestId = m_previewRenderer.requestPreview(
+        m_document.originalImage(), m_document.adjustments());
+}
+
+void MainWindow::syncAdjustmentPanel()
+{
+    if (!m_adjustmentPanel)
+        return;
+    const ImageAdjustments &adjustments = m_editSessionActive
+        ? m_pendingAdjustments : m_document.adjustments();
+    m_applyingAdjustmentState = true;
+    m_adjustmentPanel->setValues(adjustments);
+    const double rotation = ImageTransform::normalizeRotation(adjustments.rotation);
+    if (!m_editSessionActive)
+        m_rotationBase = rotation;
+    const int fineAngle = m_editSessionActive
+        ? qBound(-60, qRound(ImageTransform::normalizeRotation(rotation - m_rotationBase)), 60)
+        : 0;
+    m_rotationSlider->setValue(fineAngle);
+    m_rotationLabel->setText(QStringLiteral("%1°").arg(fineAngle));
+    m_applyingAdjustmentState = false;
+}
+
+void MainWindow::updateDocumentTitle()
+{
+    if (m_currentPath.isEmpty()) {
+        setWindowTitle(QStringLiteral("Photo Snap"));
+        return;
+    }
+    const QString modified = m_document.isModified() ? QStringLiteral(" *") : QString();
+    setWindowTitle(QStringLiteral("%1%2 — Photo Snap")
+                       .arg(QFileInfo(m_currentPath).fileName(), modified));
+}
+
+void MainWindow::setBrightness(double value)
+{
+    if (m_applyingAdjustmentState || m_document.originalImage().isNull())
+        return;
+    beginEditSession();
+    m_pendingAdjustments.brightness = value;
+    updatePendingPreview();
+}
+
+void MainWindow::setContrast(double value)
+{
+    if (m_applyingAdjustmentState || m_document.originalImage().isNull())
+        return;
+    beginEditSession();
+    m_pendingAdjustments.contrast = value;
+    updatePendingPreview();
+}
+
+void MainWindow::setSaturation(double value)
+{
+    if (m_applyingAdjustmentState || m_document.originalImage().isNull())
+        return;
+    beginEditSession();
+    m_pendingAdjustments.saturation = value;
+    updatePendingPreview();
+}
+
+void MainWindow::setGrayscale(bool enabled)
+{
+    if (m_applyingAdjustmentState || m_document.originalImage().isNull())
+        return;
+    beginEditSession();
+    m_pendingAdjustments.grayscale = enabled;
+    updatePendingPreview();
+}
+
+void MainWindow::setSepia(bool enabled)
+{
+    if (m_applyingAdjustmentState || m_document.originalImage().isNull())
+        return;
+    beginEditSession();
+    m_pendingAdjustments.sepia = enabled;
+    updatePendingPreview();
+}
+
+void MainWindow::setTemperature(double value)
+{
+    if (m_applyingAdjustmentState || m_document.originalImage().isNull())
+        return;
+    beginEditSession();
+    m_pendingAdjustments.temperature = value;
+    updatePendingPreview();
+}
+
+void MainWindow::setSharpness(double value)
+{
+    if (m_applyingAdjustmentState || m_document.originalImage().isNull())
+        return;
+    beginEditSession();
+    m_pendingAdjustments.sharpness = value;
+    updatePendingPreview();
+}
+
+void MainWindow::resetAdjustments()
+{
+    if (m_document.originalImage().isNull())
+        return;
+    beginEditSession();
+    m_pendingAdjustments = ImageAdjustments();
+    m_rotationBase = 0.0;
+    m_applyingAdjustmentState = true;
+    m_rotationSlider->setValue(0);
+    m_adjustmentPanel->setValues(m_pendingAdjustments);
+    m_applyingAdjustmentState = false;
+    m_cropHasSelection = false;
+    updatePendingPreview();
+}
+
+void MainWindow::undo()
+{
+    m_undoStack->undo();
+}
+
+void MainWindow::redo()
+{
+    m_undoStack->redo();
+}
+
+void MainWindow::exportImage()
+{
+    if (m_document.originalImage().isNull())
+        return;
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Export photo"));
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *form = new QFormLayout;
+
+    auto *format = new QComboBox(&dialog);
+    format->addItem(tr("JPEG"), QStringLiteral("jpg"));
+    format->addItem(tr("PNG"), QStringLiteral("png"));
+    format->addItem(tr("TIFF"), QStringLiteral("tiff"));
+    form->addRow(tr("Format"), format);
+
+    auto *quality = new QSpinBox(&dialog);
+    quality->setRange(1, 100);
+    quality->setValue(92);
+    quality->setSuffix(QStringLiteral(" %"));
+    form->addRow(tr("JPEG quality"), quality);
+    layout->addLayout(form);
+
+    auto *buttons = new QDialogButtonBox(
+        QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+
+    const QString extension = format->currentData().toString();
+    QString selectedFilter;
+    const QString filters = tr("JPEG (*.jpg *.jpeg);;PNG (*.png);;TIFF (*.tif *.tiff)");
+    if (extension == QStringLiteral("png"))
+        selectedFilter = tr("PNG (*.png)");
+    else if (extension == QStringLiteral("tiff"))
+        selectedFilter = tr("TIFF (*.tif *.tiff)");
+    else
+        selectedFilter = tr("JPEG (*.jpg *.jpeg)");
+    QString defaultName = QFileInfo(m_currentPath).completeBaseName();
+    defaultName += QStringLiteral("-edited.");
+    defaultName += extension;
+    const QString target = QFileDialog::getSaveFileName(
+        this, tr("Export photo"),
+        QDir(QFileInfo(m_currentPath).absolutePath()).filePath(defaultName),
+        filters, &selectedFilter);
+    if (target.isEmpty())
+        return;
+
+    QString targetPath = target;
+    if (QFileInfo(targetPath).suffix().isEmpty())
+        targetPath += QStringLiteral(".") + extension;
+
+    ImageExporter exporter;
+    QString error;
+    if (!exporter.exportImage(m_document.originalImage(),
+                              m_document.adjustments(),
+                              m_document.path(),
+                              targetPath,
+                              quality->value(),
+                              &error)) {
+        QMessageBox::warning(this, tr("Export failed"), error);
+        return;
+    }
+    statusBar()->showMessage(tr("Photo exported to %1").arg(targetPath), 5000);
 }
 
 void MainWindow::copyImageToClipboard()
@@ -558,10 +1406,12 @@ void MainWindow::copyImageToClipboard()
         statusBar()->showMessage(tr("%1 selected photo(s) copied to clipboard").arg(selectedPaths.size()), 2500);
         return;
     }
-    if (m_originalPixmap.isNull())
+    if (m_document.originalImage().isNull())
         return;
-    const QPixmap displayedPixmap = m_originalPixmap.transformed(
-        QTransform().rotate(m_rotation), Qt::SmoothTransformation);
+    PreviewRenderer renderer;
+    const QPixmap displayedPixmap = QPixmap::fromImage(renderer.render(
+        m_document.originalImage(),
+        m_editSessionActive ? m_pendingAdjustments : m_document.adjustments()));
     auto *mimeData = new QMimeData;
     const QUrl currentFileUrl = QUrl::fromLocalFile(m_currentPath);
     mimeData->setUrls({currentFileUrl});

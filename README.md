@@ -15,7 +15,7 @@ Photo Snap is a completely free, open-source, cross-platform desktop application
 Downloads (latest release):
 - [Windows installer](https://github.com/e-500/photo-snap/releases/latest/download/Photo-Snap-Setup.exe)
 - [macOS package](https://github.com/e-500/photo-snap/releases/latest/download/Photo-Snap.dmg)
-- [Linux package](https://github.com/e-500/photo-snap/releases/latest/download/photo-snap_1.0.0_amd64.deb)
+- [Linux package](https://github.com/e-500/photo-snap/releases/latest/download/photo-snap_1.1.0_amd64.deb)
 
 The interface is available in **English (UK)**, **English (US)**, **Italian**, **German**, **French**, and **Spanish**. Use the language selector in the photo bar; restart Photo Snap to apply a change. English (UK) is the default.
 
@@ -34,6 +34,9 @@ For each photo, the cache records its path, metadata, thumbnail, and a SHA-256 c
 ## Made for everyday photo sorting
 
 - **See your whole archive together.** Scan multiple folders and browse them in a single library.
+- **Edit without replacing the originals.** Stage rotation, preset or pixel-sized crops, and image adjustments in the detail panels, then confirm or cancel them together.
+- **Undo and redo edits.** Changes are reversible until the photo is closed or a new photo is opened.
+- **Export at full resolution.** Save the edited image as JPEG, PNG or TIFF while keeping the source file unchanged.
 - **Find photos by date.** Explore collapsed year and month sections using shooting or creation dates.
 - **Get a quick preview.** A local SQLite cache stores metadata and small thumbnails; the library loads thumbnail batches as you scroll.
 - **Correct a shooting timestamp.** Edit the EXIF shooting date and time, and Photo Snap updates its catalog entry. This operation writes the metadata to the original image file.
@@ -59,6 +62,7 @@ Useful shortcuts:
 | `Ctrl+Shift+B` | Open or close the library |
 | `←` / `→` | Previous or next photo in the current folder |
 | `Ctrl+C` | Copy selected library photos, or the current photo |
+| `Ctrl+Shift+E` | Export the current edited photo |
 | `Ctrl+R` | Rotate the current view |
 | `F` | Fit photo to window |
 | `1` | Show at actual size |
@@ -76,7 +80,9 @@ Removing or disconnecting a source does not erase its cached catalog entries. Th
 
 ## Build
 
-Requirements: CMake 3.16 or newer, a C++17 toolchain, and Qt 5 or Qt 6 with the Widgets, SQL, and Network modules.
+Requirements: CMake 3.16 or newer, a C++17 toolchain, and Qt 5.15 or Qt 6 with the Widgets, Quick, Quick Widgets, QML, SQL, and Network modules.
+
+The photo viewer and crop overlay use Qt Quick's scene graph for GPU-accelerated rendering; the surrounding desktop interface remains Qt Widgets.
 
 Configure and build with CMake:
 

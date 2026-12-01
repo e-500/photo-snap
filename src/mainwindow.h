@@ -19,15 +19,23 @@
 #pragma once
 
 #include "imagecache.h"
+#include "core/ImageDocument.h"
+#include "core/PreviewRenderer.h"
 
 #include <QMainWindow>
 #include <QPixmap>
 #include <QStringList>
 
 class QAction;
+class QButtonGroup;
 class CacheBrowserWindow;
+class AdjustmentPanel;
+class QUndoStack;
 class QLabel;
 class PhotoView;
+class QSlider;
+class QSpinBox;
+class QStackedWidget;
 class QToolBar;
 class QToolButton;
 class QWidget;
@@ -46,17 +54,51 @@ private slots:
     void openPreviousImage();
     void openNextImage();
     void rotateImage();
+    void rotateCounterClockwise();
+    void toggleCrop();
+    void setBrightness(double value);
+    void setContrast(double value);
+    void setSaturation(double value);
+    void setGrayscale(bool enabled);
+    void setSepia(bool enabled);
+    void setTemperature(double value);
+    void setSharpness(double value);
+    void resetAdjustments();
+    void undo();
+    void redo();
     void copyImageToClipboard();
     void editExif();
     void toggleFullScreen();
     void updateZoomLabel(qreal factor);
     void openSettings();
+    void exportImage();
 
 private:
+    enum class DetailPanel {
+        None,
+        Rotate,
+        Crop,
+        Adjust
+    };
+
     void createActions();
     void createToolbar();
+    void createDetailPanels();
+    void activatePanel(DetailPanel panel);
+    void beginEditSession();
+    void confirmEdits();
+    void cancelEdits();
+    bool captureCropSelection();
+    bool currentCropRect(QRectF *cropRect) const;
+    void updateEditActionVisibility();
+    void updatePendingPreview();
+    void updateCropDimensionControls();
+    void setCropAspectRatio(qreal ratio);
     void updateLibraryButtonText();
     void updateNavigationActions();
+    void schedulePreview();
+    void updateDocumentTitle();
+    void syncAdjustmentPanel();
     QStringList imagesInCurrentFolder() const;
     QString imageFilter() const;
 
@@ -68,17 +110,47 @@ private:
     QAction *m_fitAction = nullptr;
     QAction *m_actualSizeAction = nullptr;
     QAction *m_rotateAction = nullptr;
+    QAction *m_rotateLeftAction = nullptr;
+    QAction *m_cropAction = nullptr;
+    QAction *m_confirmAction = nullptr;
+    QAction *m_cancelAction = nullptr;
     QAction *m_copyAction = nullptr;
+    QAction *m_exportAction = nullptr;
     QAction *m_fullScreenAction = nullptr;
     QAction *m_cachedImagesAction = nullptr;
     QToolBar *m_toolbar = nullptr;
     QToolButton *m_editExifButton = nullptr;
     QToolButton *m_libraryButton = nullptr;
     QToolButton *m_settingsButton = nullptr;
+    QToolButton *m_rotatePanelButton = nullptr;
+    QToolButton *m_cropPanelButton = nullptr;
+    QToolButton *m_adjustPanelButton = nullptr;
+    QToolButton *m_confirmButton = nullptr;
+    QToolButton *m_cancelButton = nullptr;
+    QSlider *m_rotationSlider = nullptr;
+    QLabel *m_rotationLabel = nullptr;
+    QSpinBox *m_cropWidthSpin = nullptr;
+    QSpinBox *m_cropHeightSpin = nullptr;
+    QButtonGroup *m_cropRatioGroup = nullptr;
+    QStackedWidget *m_detailPanel = nullptr;
     CacheBrowserWindow *m_cacheBrowser = nullptr;
     QString m_currentPath;
+    ImageDocument m_document;
     QPixmap m_originalPixmap;
-    int m_rotation = 0;
+    double m_rotationBase = 0.0;
+    AdjustmentPanel *m_adjustmentPanel = nullptr;
+    PreviewRenderer m_previewRenderer;
+    quint64 m_previewRequestId = 0;
+    QUndoStack *m_undoStack = nullptr;
+    QAction *m_undoAction = nullptr;
+    QAction *m_redoAction = nullptr;
+    bool m_applyingAdjustmentState = false;
+    ImageAdjustments m_editBaseline;
+    ImageAdjustments m_pendingAdjustments;
+    DetailPanel m_activePanel = DetailPanel::None;
+    qreal m_cropAspectRatio = 1.0;
     QLabel *m_zoomLabel = nullptr;
     bool m_wasMaximized = false;
+    bool m_editSessionActive = false;
+    bool m_cropHasSelection = false;
 };
