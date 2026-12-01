@@ -96,6 +96,23 @@ QIcon copyIcon()
     return QIcon(pixmap);
 }
 
+QIcon booksIcon()
+{
+    QPixmap pixmap(20, 20);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(QPen(QApplication::palette().color(QPalette::ButtonText), 1.4));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRoundedRect(QRectF(2.5, 4, 5, 12), 1, 1);
+    painter.drawLine(QPointF(5, 4.5), QPointF(5, 15.5));
+    painter.drawRoundedRect(QRectF(7.5, 3, 5, 13), 1, 1);
+    painter.drawLine(QPointF(10, 3.5), QPointF(10, 15.5));
+    painter.drawRoundedRect(QRectF(12.5, 5, 5, 11), 1, 1);
+    painter.drawLine(QPointF(15, 5.5), QPointF(15, 15.5));
+    return QIcon(pixmap);
+}
+
 QIcon rotationArrowIcon(bool left)
 {
     QPixmap pixmap(20, 20);
@@ -120,6 +137,44 @@ QIcon rotationArrowIcon(bool left)
 
     if (!left)
         pixmap = pixmap.transformed(QTransform(-1, 0, 0, 1, 20, 0));
+    return QIcon(pixmap);
+}
+
+QIcon cropIcon()
+{
+    QPixmap pixmap(20, 20);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(QPen(QApplication::palette().color(QPalette::ButtonText), 1.8,
+                        Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    QPainterPath path;
+    path.moveTo(6, 3);
+    path.lineTo(6, 14);
+    path.lineTo(17, 14);
+    path.moveTo(3, 6);
+    path.lineTo(14, 6);
+    path.lineTo(14, 17);
+    painter.drawPath(path);
+    return QIcon(pixmap);
+}
+
+QIcon adjustIcon()
+{
+    QPixmap pixmap(20, 20);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const QColor color = QApplication::palette().color(QPalette::ButtonText);
+    painter.setPen(QPen(color, 1.8, Qt::SolidLine, Qt::RoundCap));
+    painter.drawLine(QPointF(3, 5), QPointF(17, 5));
+    painter.drawLine(QPointF(3, 10), QPointF(17, 10));
+    painter.drawLine(QPointF(3, 15), QPointF(17, 15));
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(color);
+    painter.drawEllipse(QPointF(8, 5), 2, 2);
+    painter.drawEllipse(QPointF(13, 10), 2, 2);
+    painter.drawEllipse(QPointF(6, 15), 2, 2);
     return QIcon(pixmap);
 }
 
@@ -202,7 +257,9 @@ MainWindow::MainWindow(QWidget *parent)
     imageTitleLayout->setSpacing(4);
     m_rotatePanelButton = new QToolButton(imageTitleBar);
     m_rotatePanelButton->setAutoRaise(true);
+    m_rotatePanelButton->setIcon(rotationArrowIcon(false));
     m_rotatePanelButton->setText(tr("Rotate"));
+    m_rotatePanelButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     m_rotatePanelButton->setEnabled(false);
     connect(m_rotatePanelButton, &QToolButton::clicked, this, [this]() {
         activatePanel(m_activePanel == DetailPanel::Rotate
@@ -211,13 +268,17 @@ MainWindow::MainWindow(QWidget *parent)
     imageTitleLayout->addWidget(m_rotatePanelButton);
     m_cropPanelButton = new QToolButton(imageTitleBar);
     m_cropPanelButton->setAutoRaise(true);
+    m_cropPanelButton->setIcon(cropIcon());
     m_cropPanelButton->setText(tr("Crop"));
+    m_cropPanelButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     m_cropPanelButton->setEnabled(false);
     connect(m_cropPanelButton, &QToolButton::clicked, this, &MainWindow::toggleCrop);
     imageTitleLayout->addWidget(m_cropPanelButton);
     m_adjustPanelButton = new QToolButton(imageTitleBar);
     m_adjustPanelButton->setAutoRaise(true);
+    m_adjustPanelButton->setIcon(adjustIcon());
     m_adjustPanelButton->setText(tr("Adjust"));
+    m_adjustPanelButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     m_adjustPanelButton->setEnabled(false);
     connect(m_adjustPanelButton, &QToolButton::clicked, this, [this]() {
         activatePanel(m_activePanel == DetailPanel::Adjust
@@ -256,7 +317,9 @@ MainWindow::MainWindow(QWidget *parent)
     imageTitleLayout->addWidget(m_settingsButton);
     m_libraryButton = new QToolButton(imageTitleBar);
     m_libraryButton->setAutoRaise(true);
+    m_libraryButton->setIcon(booksIcon());
     m_libraryButton->setText(tr("Open library"));
+    m_libraryButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     connect(m_libraryButton, &QToolButton::clicked, m_cachedImagesAction, &QAction::trigger);
     imageTitleLayout->addWidget(m_libraryButton);
     centralLayout->addWidget(imageTitleBar);

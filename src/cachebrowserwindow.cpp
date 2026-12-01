@@ -25,6 +25,7 @@
 #include <QFrame>
 #include <QEvent>
 #include <QCursor>
+#include <QApplication>
 #include <QCoreApplication>
 #include <QCheckBox>
 #include <QColor>
@@ -42,6 +43,8 @@
 #include <QMouseEvent>
 #include <QIcon>
 #include <QPainter>
+#include <QPainterPath>
+#include <QPalette>
 #include <QPixmap>
 #include <QPlainTextEdit>
 #include <QPolygonF>
@@ -94,6 +97,31 @@ QString checkboxStyleSheet()
         "QCheckBox::indicator:hover { border-color: #55aaff; }"
         "QCheckBox::indicator:checked { border-color: #55aaff; background: #55aaff; }"
         "QCheckBox::indicator:indeterminate { border-color: #55aaff; background: #707a88; }");
+}
+
+QIcon scanFolderIcon()
+{
+    QPixmap pixmap(20, 20);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(QPen(QApplication::palette().color(QPalette::ButtonText), 1.4,
+                        Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(Qt::NoBrush);
+
+    QPainterPath folder;
+    folder.moveTo(2.5, 6);
+    folder.lineTo(7, 6);
+    folder.lineTo(8.5, 8);
+    folder.lineTo(16.5, 8);
+    folder.lineTo(15, 14);
+    folder.lineTo(2.5, 14);
+    folder.closeSubpath();
+    painter.drawPath(folder);
+
+    painter.drawEllipse(QPointF(12.5, 12), 3, 3);
+    painter.drawLine(QPointF(14.7, 14.2), QPointF(17.5, 17));
+    return QIcon(pixmap);
 }
 
 class OverlayScrollArea final : public QScrollArea
@@ -199,7 +227,9 @@ CacheBrowserWindow::CacheBrowserWindow(ImageCache *cache, QWidget *parent)
     auto *title = new QLabel(tr("Library"), titleBar);
     m_scanButton = new QToolButton(titleBar);
     m_scanButton->setAutoRaise(true);
+    m_scanButton->setIcon(scanFolderIcon());
     m_scanButton->setText(tr("Scan folder"));
+    m_scanButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     auto *closeButton = new QToolButton(titleBar);
     closeButton->setAutoRaise(true);
     closeButton->setText(QStringLiteral("×"));
