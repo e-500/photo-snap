@@ -56,7 +56,7 @@ if [[ ! -x "$application" ]]; then
 fi
 
 if ! grep -q '^PHOTOSNAP_QT_DEPLOYMENT_API:INTERNAL=ON$' "$build_dir/CMakeCache.txt"; then
-    echo 'Standalone Linux deployment requires Qt 6.3 or newer with CMake deployment support.' >&2
+    echo 'Standalone Linux deployment requires a Qt 6 kit with CMake QML deployment support.' >&2
     exit 1
 fi
 

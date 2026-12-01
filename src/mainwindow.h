@@ -28,7 +28,6 @@
 
 class QAction;
 class CacheBrowserWindow;
-class CropOverlay;
 class AdjustmentPanel;
 class QUndoStack;
 class QDoubleSpinBox;
@@ -87,7 +86,6 @@ private:
                         const ImageAdjustments &after);
     void updateDocumentTitle();
     void syncAdjustmentPanel();
-    QRect cropRectInViewport() const;
     void setCropAspectRatio(int index);
     void setCropModeControlsEnabled(bool enabled);
     QStringList imagesInCurrentFolder() const;
@@ -123,7 +121,6 @@ private:
     ImageDocument m_document;
     QPixmap m_originalPixmap;
     double m_rotation = 0.0;
-    CropOverlay *m_cropOverlay = nullptr;
     AdjustmentPanel *m_adjustmentPanel = nullptr;
     PreviewRenderer m_previewRenderer;
     quint64 m_previewRequestId = 0;

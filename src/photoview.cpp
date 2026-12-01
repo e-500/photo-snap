@@ -18,70 +18,106 @@
 
 #include "photoview.h"
 
+#include <QDebug>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFileInfo>
-#include <QGraphicsPixmapItem>
-#include <QGraphicsScene>
+#include <QImage>
 #include <QMimeData>
-#include <QMouseEvent>
+#include <QMutex>
+#include <QPixmap>
+#include <QQuickItem>
+#include <QQuickImageProvider>
 #include <QResizeEvent>
-#include <QScrollBar>
 #include <QUrl>
-#include <QWheelEvent>
+#include <QQmlError>
 
 #include <algorithm>
 
-PhotoView::PhotoView(QWidget *parent)
-    : QGraphicsView(parent), m_scene(new QGraphicsScene(this))
+class PhotoImageProvider final : public QQuickImageProvider
 {
-    setScene(m_scene);
-    setBackgroundBrush(QColor(QStringLiteral("#111318")));
-    setFrameShape(QFrame::NoFrame);
-    setRenderHint(QPainter::Antialiasing, false);
-    setRenderHint(QPainter::SmoothPixmapTransform, true);
-    setDragMode(QGraphicsView::ScrollHandDrag);
-    setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
-    setResizeAnchor(QGraphicsView::AnchorViewCenter);
+public:
+    PhotoImageProvider()
+        : QQuickImageProvider(QQuickImageProvider::Image)
+    {
+    }
+
+    void setImage(const QImage &image)
+    {
+        QMutexLocker lock(&m_mutex);
+        m_image = image;
+    }
+
+    QImage requestImage(const QString &, QSize *size, const QSize &) override
+    {
+        QMutexLocker lock(&m_mutex);
+        if (size)
+            *size = m_image.size();
+        return m_image;
+    }
+
+private:
+    QMutex m_mutex;
+    QImage m_image;
+};
+
+PhotoView::PhotoView(QWidget *parent)
+    : QQuickWidget(parent),
+      m_imageProvider(new PhotoImageProvider)
+{
+    setResizeMode(QQuickWidget::SizeRootObjectToView);
+    setClearColor(QColor(QStringLiteral("#111318")));
     setAcceptDrops(true);
+    engine()->addImageProvider(QStringLiteral("photo"), m_imageProvider);
+    setSource(QUrl(QStringLiteral("qrc:/qml/PhotoView.qml")));
+
+    if (status() == QQuickWidget::Error) {
+        for (const QQmlError &error : errors())
+            qWarning().noquote() << error.toString();
+        return;
+    }
+
+    QObject *root = rootObject();
+    connect(root, SIGNAL(photoClicked()), this, SIGNAL(clicked()));
+    connect(root, SIGNAL(panRequested(double,double)),
+            this, SLOT(panBy(qreal,qreal)));
+    connect(root, SIGNAL(zoomRequested(double,double,double)),
+            this, SLOT(zoomAt(qreal,qreal,qreal)));
 }
 
 void PhotoView::setPhoto(const QPixmap &pixmap)
 {
-    clearCropViewportRect();
-    m_scene->clear();
-    m_photoItem = m_scene->addPixmap(pixmap);
-    m_photoItem->setTransformationMode(Qt::SmoothTransformation);
+    m_photoSize = pixmap.size();
+    m_imageProvider->setImage(pixmap.toImage());
+    m_imageSource = QStringLiteral("image://photo/image_%1")
+                        .arg(++m_imageRevision);
+    m_hasPhoto = !pixmap.isNull();
+    m_cropMode = false;
     m_cropViewportRect = {};
-    m_cropPanBoundsActive = false;
-    m_scene->setSceneRect(m_photoItem->boundingRect());
     m_fitToWindow = true;
+    m_zoom = 1.0;
+    m_imagePosition = {};
+    syncRoot();
     fitPhoto();
 }
 
 void PhotoView::clearPhoto()
 {
-    clearCropViewportRect();
-    m_scene->clear();
-    m_photoItem = nullptr;
-    resetTransform();
-    m_zoom = 1.0;
+    m_hasPhoto = false;
+    m_photoSize = {};
+    m_imageSource.clear();
+    m_cropMode = false;
     m_cropViewportRect = {};
-    m_cropPanBoundsActive = false;
+    m_fitToWindow = false;
+    m_zoom = 1.0;
+    m_imagePosition = {};
+    syncRoot();
     emit zoomChanged(m_zoom);
-    viewport()->update();
 }
 
 bool PhotoView::hasPhoto() const
 {
-    return m_photoItem != nullptr;
-}
-
-void PhotoView::mousePressEvent(QMouseEvent *event)
-{
-    if (event->button() == Qt::LeftButton)
-        emit clicked();
-    QGraphicsView::mousePressEvent(event);
+    return m_hasPhoto;
 }
 
 qreal PhotoView::zoomFactor() const
@@ -91,16 +127,17 @@ qreal PhotoView::zoomFactor() const
 
 void PhotoView::fitPhoto()
 {
-    if (!hasPhoto())
+    if (!hasPhoto() || width() <= 0 || height() <= 0)
         return;
 
-    clearCropViewportRect();
+    m_cropMode = false;
     m_cropViewportRect = {};
-    m_cropPanBoundsActive = false;
-    m_scene->setSceneRect(m_photoItem->boundingRect());
     m_fitToWindow = true;
-    fitInView(m_photoItem, Qt::KeepAspectRatio);
-    m_zoom = transform().m11();
+    m_zoom = std::clamp(qMin(qreal(width()) / m_photoSize.width(),
+                             qreal(height()) / m_photoSize.height()),
+                        qreal(0.05), qreal(32.0));
+    centerPhoto();
+    syncRoot();
     emit zoomChanged(m_zoom);
 }
 
@@ -109,88 +146,54 @@ void PhotoView::fitPhotoToRect(const QRect &viewportRect)
     if (!hasPhoto() || viewportRect.isEmpty())
         return;
 
-    const QRectF imageRect = m_photoItem->boundingRect();
-    if (imageRect.isEmpty())
-        return;
-
     m_fitToWindow = false;
-    resetTransform();
     const qreal factor = std::clamp(qMax(
-        viewportRect.width() / imageRect.width(),
-        viewportRect.height() / imageRect.height()),
+        viewportRect.width() / qreal(m_photoSize.width()),
+        viewportRect.height() / qreal(m_photoSize.height())),
         qreal(0.05), qreal(32.0));
-    scale(factor, factor);
     m_zoom = factor;
-    centerOn(m_photoItem);
-    setCropViewportRect(viewportRect);
+    centerPhoto();
+    m_cropViewportRect = viewportRect.intersected(rect());
+    clampImagePosition();
+    syncRoot();
     emit zoomChanged(m_zoom);
 }
 
-void PhotoView::setCropViewportRect(const QRect &viewportRect)
+void PhotoView::setCropMode(bool enabled)
 {
-    if (!hasPhoto() || viewportRect.isEmpty())
-        return;
-
-    if (!m_cropPanBoundsActive) {
-        m_previousHorizontalScrollBarPolicy = horizontalScrollBarPolicy();
-        m_previousVerticalScrollBarPolicy = verticalScrollBarPolicy();
-        m_cropPanBoundsActive = true;
-        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    }
-
-    const QRect boundedRect = viewportRect.intersected(viewport()->rect());
-    if (boundedRect.isEmpty())
-        return;
-
-    m_cropViewportRect = boundedRect;
-    updateCropSceneRect();
+    m_cropMode = enabled;
+    updateCropViewportRect();
+    clampImagePosition();
+    syncRoot();
 }
 
-void PhotoView::clearCropViewportRect()
+void PhotoView::setCropAspectRatio(qreal aspectRatio)
 {
-    if (!m_cropPanBoundsActive)
-        return;
-
-    const QPointF viewportCenterScene = viewportTransform().inverted().map(
-        QPointF(viewport()->width() / 2.0, viewport()->height() / 2.0));
-    m_cropViewportRect = {};
-    m_cropPanBoundsActive = false;
-    if (hasPhoto()) {
-        m_scene->setSceneRect(m_photoItem->boundingRect());
-    }
-    setHorizontalScrollBarPolicy(m_previousHorizontalScrollBarPolicy);
-    setVerticalScrollBarPolicy(m_previousVerticalScrollBarPolicy);
-    if (hasPhoto())
-        centerOn(viewportCenterScene);
+    m_cropAspectRatio = aspectRatio > 0.0 ? aspectRatio : 0.0;
+    updateCropViewportRect();
+    clampImagePosition();
+    syncRoot();
 }
 
-void PhotoView::updateCropSceneRect()
+bool PhotoView::isCropMode() const
 {
-    if (!m_cropPanBoundsActive || !hasPhoto())
-        return;
+    return m_cropMode;
+}
 
-    const qreal scaleFactor = transform().m11();
-    if (scaleFactor <= 0.0)
-        return;
+QRect PhotoView::cropViewportRect() const
+{
+    return m_cropViewportRect.toAlignedRect();
+}
 
-    const QRect cropRect = m_cropViewportRect.intersected(viewport()->rect());
-    if (cropRect.isEmpty())
-        return;
+QRectF PhotoView::mapViewportRectToPhoto(const QRectF &viewportRect) const
+{
+    if (!hasPhoto() || m_zoom <= 0.0)
+        return {};
 
-    const QPointF viewportCenterScene = viewportTransform().inverted().map(
-        QPointF(viewport()->width() / 2.0, viewport()->height() / 2.0));
-    const QRectF imageRect = m_photoItem->boundingRect();
-    const qreal leftMargin = cropRect.left() / scaleFactor;
-    const qreal topMargin = cropRect.top() / scaleFactor;
-    const qreal rightMargin =
-        (viewport()->width() - cropRect.x() - cropRect.width()) / scaleFactor;
-    const qreal bottomMargin =
-        (viewport()->height() - cropRect.y() - cropRect.height()) / scaleFactor;
-
-    m_scene->setSceneRect(
-        imageRect.adjusted(-leftMargin, -topMargin, rightMargin, bottomMargin));
-    centerOn(viewportCenterScene);
+    return QRectF((viewportRect.x() - m_imagePosition.x()) / m_zoom,
+                  (viewportRect.y() - m_imagePosition.y()) / m_zoom,
+                  viewportRect.width() / m_zoom,
+                  viewportRect.height() / m_zoom);
 }
 
 void PhotoView::showActualSize()
@@ -198,27 +201,26 @@ void PhotoView::showActualSize()
     if (!hasPhoto())
         return;
     m_fitToWindow = false;
-    resetTransform();
     m_zoom = 1.0;
-    if (m_cropPanBoundsActive)
-        updateCropSceneRect();
+    centerPhoto();
+    clampImagePosition();
+    syncRoot();
     emit zoomChanged(m_zoom);
-    centerOn(m_photoItem);
 }
 
 void PhotoView::zoomIn()
 {
     if (hasPhoto())
-        applyZoom(m_zoom * 1.25);
+        zoomAt(m_zoom * 1.25, width() / 2.0, height() / 2.0);
 }
 
 void PhotoView::zoomOut()
 {
     if (hasPhoto())
-        applyZoom(m_zoom / 1.25);
+        zoomAt(m_zoom / 1.25, width() / 2.0, height() / 2.0);
 }
 
-void PhotoView::applyZoom(qreal factor)
+void PhotoView::zoomAt(qreal factor, qreal anchorX, qreal anchorY)
 {
     if (!hasPhoto())
         return;
@@ -227,36 +229,39 @@ void PhotoView::applyZoom(qreal factor)
     if (qFuzzyCompare(clamped, m_zoom))
         return;
 
-    m_fitToWindow = false;
     const qreal ratio = clamped / m_zoom;
-    scale(ratio, ratio);
+    m_imagePosition.setX(anchorX - (anchorX - m_imagePosition.x()) * ratio);
+    m_imagePosition.setY(anchorY - (anchorY - m_imagePosition.y()) * ratio);
     m_zoom = clamped;
-    if (m_cropPanBoundsActive)
-        updateCropSceneRect();
+    m_fitToWindow = false;
+    clampImagePosition();
+    syncRoot();
     emit zoomChanged(m_zoom);
+}
+
+void PhotoView::panBy(qreal dx, qreal dy)
+{
+    if (!hasPhoto())
+        return;
+    m_imagePosition += QPointF(dx, dy);
+    m_fitToWindow = false;
+    clampImagePosition();
+    syncRoot();
 }
 
 void PhotoView::resizeEvent(QResizeEvent *event)
 {
-    QGraphicsView::resizeEvent(event);
-    if (m_fitToWindow)
-        fitPhoto();
-    else if (m_cropPanBoundsActive)
-        updateCropSceneRect();
-}
+    QQuickWidget::resizeEvent(event);
+    if (!hasPhoto())
+        return;
 
-void PhotoView::wheelEvent(QWheelEvent *event)
-{
-    if (!hasPhoto()) {
-        QGraphicsView::wheelEvent(event);
+    updateCropViewportRect();
+    if (m_fitToWindow) {
+        fitPhoto();
         return;
     }
-
-    if (event->angleDelta().y() > 0)
-        zoomIn();
-    else if (event->angleDelta().y() < 0)
-        zoomOut();
-    event->accept();
+    clampImagePosition();
+    syncRoot();
 }
 
 void PhotoView::dragEnterEvent(QDragEnterEvent *event)
@@ -276,4 +281,76 @@ void PhotoView::dropEvent(QDropEvent *event)
         emit filesDropped(paths);
         event->acceptProposedAction();
     }
+}
+
+void PhotoView::centerPhoto()
+{
+    m_imagePosition = QPointF((width() - m_photoSize.width() * m_zoom) / 2.0,
+                              (height() - m_photoSize.height() * m_zoom) / 2.0);
+}
+
+void PhotoView::updateCropViewportRect()
+{
+    if (!m_cropMode || width() <= 0 || height() <= 0) {
+        m_cropViewportRect = {};
+        return;
+    }
+
+    const int maxWidth = qMax(1, qRound(width() * 0.8));
+    const int maxHeight = qMax(1, qRound(height() * 0.8));
+    int cropWidth = maxWidth;
+    int cropHeight = maxHeight;
+
+    if (m_cropAspectRatio > 0.0) {
+        if (qreal(maxWidth) / maxHeight > m_cropAspectRatio)
+            cropWidth = qMin(maxWidth, qRound(maxHeight * m_cropAspectRatio));
+        else
+            cropHeight = qMin(maxHeight, qRound(maxWidth / m_cropAspectRatio));
+    }
+
+    m_cropViewportRect = QRect((width() - cropWidth) / 2,
+                               (height() - cropHeight) / 2,
+                               cropWidth, cropHeight);
+}
+
+void PhotoView::clampImagePosition()
+{
+    if (!m_cropMode || m_cropViewportRect.isEmpty())
+        return;
+
+    const qreal imageWidth = m_photoSize.width() * m_zoom;
+    const qreal imageHeight = m_photoSize.height() * m_zoom;
+    const qreal left = m_cropViewportRect.left();
+    const qreal top = m_cropViewportRect.top();
+    const qreal right = left + m_cropViewportRect.width();
+    const qreal bottom = top + m_cropViewportRect.height();
+
+    if (imageWidth < m_cropViewportRect.width())
+        m_imagePosition.setX((left + right - imageWidth) / 2.0);
+    else
+        m_imagePosition.setX(std::clamp(m_imagePosition.x(),
+                                        right - imageWidth, left));
+
+    if (imageHeight < m_cropViewportRect.height())
+        m_imagePosition.setY((top + bottom - imageHeight) / 2.0);
+    else
+        m_imagePosition.setY(std::clamp(m_imagePosition.y(),
+                                        bottom - imageHeight, top));
+}
+
+void PhotoView::syncRoot()
+{
+    QQuickItem *root = rootObject();
+    if (!root)
+        return;
+
+    root->setProperty("imageSource", m_imageSource);
+    root->setProperty("imageWidth", m_photoSize.width());
+    root->setProperty("imageHeight", m_photoSize.height());
+    root->setProperty("imageX", m_imagePosition.x());
+    root->setProperty("imageY", m_imagePosition.y());
+    root->setProperty("zoomFactor", m_zoom);
+    root->setProperty("hasPhoto", m_hasPhoto);
+    root->setProperty("cropMode", m_cropMode);
+    root->setProperty("cropRect", m_cropViewportRect);
 }

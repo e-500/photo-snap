@@ -78,7 +78,9 @@ Removing or disconnecting a source does not erase its cached catalog entries. Th
 
 ## Build
 
-Requirements: CMake 3.16 or newer, a C++17 toolchain, and Qt 5 or Qt 6 with the Widgets, SQL, and Network modules.
+Requirements: CMake 3.16 or newer, a C++17 toolchain, and Qt 5.15 or Qt 6 with the Widgets, Quick, Quick Widgets, QML, SQL, and Network modules.
+
+The photo viewer and crop overlay use Qt Quick's scene graph for GPU-accelerated rendering; the surrounding desktop interface remains Qt Widgets.
 
 Configure and build with CMake:
 

@@ -70,11 +70,11 @@ trap cleanup EXIT
 if ! cmake -S "$project_root" -B "$build_dir" -DCMAKE_BUILD_TYPE=Release "${qt_cmake_args[@]}" >"$build_dir/configure.log" 2>&1; then
     cat "$build_dir/configure.log" >&2
     if grep -Eqi 'Could not find.*QT|Qt[56].*(NOTFOUND|not found)|Qt Widgets|Qt[56]Config|Qt[56]_DIR' "$build_dir/configure.log"; then
-        echo 'MISSING: Qt Widgets development files.' >&2
-        echo 'Ubuntu/Debian: sudo apt update && sudo apt install qt6-base-dev' >&2
-        echo 'Fedora: sudo dnf install qt6-qtbase-devel' >&2
-        echo 'Arch Linux: sudo pacman -S --needed qt6-base' >&2
-        echo 'For Qt 5 instead, install qtbase5-dev (Debian/Ubuntu), qt5-qtbase-devel (Fedora), or qt5-base (Arch).' >&2
+        echo 'MISSING: Qt Widgets, Quick, and Quick Widgets development files.' >&2
+        echo 'Ubuntu/Debian: sudo apt update && sudo apt install qt6-base-dev qt6-declarative-dev' >&2
+        echo 'Fedora: sudo dnf install qt6-qtbase-devel qt6-qtdeclarative-devel' >&2
+        echo 'Arch Linux: sudo pacman -S --needed qt6-base qt6-declarative' >&2
+        echo 'For Qt 5.15 instead, install qtbase5-dev qtdeclarative5-dev (Debian/Ubuntu), qt5-qtbase-devel qt5-qtdeclarative-devel (Fedora), or qt5-base qt5-declarative (Arch).' >&2
     else
         echo 'MISSING: A working C++ build configuration. Install or repair the compiler and development tools listed above.' >&2
     fi
@@ -85,10 +85,10 @@ qt_entry="$(grep -E '^Qt(6|5)_DIR:PATH=' "$build_dir/CMakeCache.txt" | head -n 1
 if [[ "$qt_entry" =~ ^Qt([56])_DIR:PATH= ]]; then
     echo "OK: Qt ${BASH_REMATCH[1]} Widgets"
 else
-    echo 'MISSING: Qt Widgets was not selected by CMake.' >&2
-    echo 'Ubuntu/Debian: sudo apt update && sudo apt install qt6-base-dev' >&2
-    echo 'Fedora: sudo dnf install qt6-qtbase-devel' >&2
-    echo 'Arch Linux: sudo pacman -S --needed qt6-base' >&2
+    echo 'MISSING: Qt Quick Widgets was not selected by CMake.' >&2
+    echo 'Ubuntu/Debian: sudo apt update && sudo apt install qt6-base-dev qt6-declarative-dev' >&2
+    echo 'Fedora: sudo dnf install qt6-qtbase-devel qt6-qtdeclarative-devel' >&2
+    echo 'Arch Linux: sudo pacman -S --needed qt6-base qt6-declarative' >&2
     exit 1
 fi
 

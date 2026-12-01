@@ -18,15 +18,16 @@
 
 #pragma once
 
-#include <QGraphicsView>
+#include <QPointF>
+#include <QQuickWidget>
 #include <QStringList>
 
-class QGraphicsPixmapItem;
-class QGraphicsScene;
-class QMouseEvent;
-class QPixmap;
+class PhotoImageProvider;
+class QDragEnterEvent;
+class QDropEvent;
+class QResizeEvent;
 
-class PhotoView final : public QGraphicsView
+class PhotoView final : public QQuickWidget
 {
     Q_OBJECT
 
@@ -37,8 +38,11 @@ public:
     void clearPhoto();
     void fitPhoto();
     void fitPhotoToRect(const QRect &viewportRect);
-    void setCropViewportRect(const QRect &viewportRect);
-    void clearCropViewportRect();
+    void setCropMode(bool enabled);
+    void setCropAspectRatio(qreal aspectRatio);
+    bool isCropMode() const;
+    QRect cropViewportRect() const;
+    QRectF mapViewportRectToPhoto(const QRectF &viewportRect) const;
     void showActualSize();
     void zoomIn();
     void zoomOut();
@@ -50,23 +54,30 @@ signals:
     void filesDropped(const QStringList &paths);
     void clicked();
 
+private slots:
+    void zoomAt(qreal factor, qreal anchorX, qreal anchorY);
+    void panBy(qreal dx, qreal dy);
+
 protected:
-    void mousePressEvent(QMouseEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
-    void wheelEvent(QWheelEvent *event) override;
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dropEvent(QDropEvent *event) override;
 
 private:
-    void applyZoom(qreal factor);
-    void updateCropSceneRect();
+    void centerPhoto();
+    void updateCropViewportRect();
+    void clampImagePosition();
+    void syncRoot();
 
-    QGraphicsScene *m_scene = nullptr;
-    QGraphicsPixmapItem *m_photoItem = nullptr;
+    PhotoImageProvider *m_imageProvider = nullptr;
+    QSize m_photoSize;
+    QPointF m_imagePosition;
+    QRectF m_cropViewportRect;
+    QString m_imageSource;
     qreal m_zoom = 1.0;
+    qreal m_cropAspectRatio = 1.0;
+    quint64 m_imageRevision = 0;
+    bool m_hasPhoto = false;
     bool m_fitToWindow = true;
-    QRect m_cropViewportRect;
-    bool m_cropPanBoundsActive = false;
-    Qt::ScrollBarPolicy m_previousHorizontalScrollBarPolicy = Qt::ScrollBarAsNeeded;
-    Qt::ScrollBarPolicy m_previousVerticalScrollBarPolicy = Qt::ScrollBarAsNeeded;
+    bool m_cropMode = false;
 };

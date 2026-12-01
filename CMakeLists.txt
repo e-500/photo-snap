@@ -10,8 +10,8 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTOUIC ON)
 set(CMAKE_AUTORCC ON)
 
-find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Widgets Sql Network Test)
-find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets Sql Network Test)
+find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Widgets Quick QuickWidgets Qml Sql Network Test)
+find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets Quick QuickWidgets Qml Sql Network Test)
 include(CTest)
 
 set(PHOTOSNAP_PLATFORM_ICON)
@@ -23,7 +23,7 @@ elseif(APPLE)
     list(APPEND PHOTOSNAP_PLATFORM_ICON resources/photosnap.icns)
 endif()
 
-add_executable(photo-snap WIN32 MACOSX_BUNDLE
+set(PHOTOSNAP_SOURCES
     src/main.cpp
     src/language.cpp
     src/language.h
@@ -49,8 +49,6 @@ add_executable(photo-snap WIN32 MACOSX_BUNDLE
     src/core/PreviewRenderer.h
     src/core/ImageTransform.cpp
     src/core/ImageTransform.h
-    src/ui/CropOverlay.cpp
-    src/ui/CropOverlay.h
     src/core/ImageFilters.cpp
     src/core/ImageFilters.h
     src/ui/AdjustmentPanel.cpp
@@ -61,11 +59,40 @@ add_executable(photo-snap WIN32 MACOSX_BUNDLE
     src/core/ImageExporter.h
 )
 
+if(QT_VERSION_MAJOR EQUAL 6 AND COMMAND qt_add_executable)
+    qt_add_executable(photo-snap WIN32 MACOSX_BUNDLE MANUAL_FINALIZATION
+        ${PHOTOSNAP_SOURCES}
+    )
+else()
+    add_executable(photo-snap WIN32 MACOSX_BUNDLE
+        ${PHOTOSNAP_SOURCES}
+    )
+endif()
+
+if(QT_VERSION_MAJOR EQUAL 6 AND COMMAND qt_add_qml_module)
+    if(Qt6Core_VERSION VERSION_GREATER_EQUAL "6.8" AND COMMAND qt_policy)
+        qt_policy(SET QTP0004 NEW)
+    endif()
+    qt_add_qml_module(photo-snap
+        URI PhotoSnap
+        VERSION 1.0
+        RESOURCE_PREFIX "/qt/qml"
+        QML_FILES resources/qml/PhotoView.qml
+    )
+endif()
+
 if(APPLE)
     set_target_properties(photo-snap PROPERTIES MACOSX_BUNDLE_ICON_FILE photosnap.icns)
 endif()
 
-target_link_libraries(photo-snap PRIVATE Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Sql Qt${QT_VERSION_MAJOR}::Network)
+target_link_libraries(photo-snap PRIVATE
+    Qt${QT_VERSION_MAJOR}::Widgets
+    Qt${QT_VERSION_MAJOR}::Quick
+    Qt${QT_VERSION_MAJOR}::QuickWidgets
+    Qt${QT_VERSION_MAJOR}::Qml
+    Qt${QT_VERSION_MAJOR}::Sql
+    Qt${QT_VERSION_MAJOR}::Network
+)
 
 if(QT_VERSION_MAJOR EQUAL 6 AND TARGET Qt6::QSQLiteDriverPlugin)
     qt_import_plugins(photo-snap INCLUDE Qt6::QSQLiteDriverPlugin)
@@ -75,6 +102,10 @@ if(MSVC)
     target_compile_options(photo-snap PRIVATE /W4 /permissive-)
 else()
     target_compile_options(photo-snap PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+if(QT_VERSION_MAJOR EQUAL 6 AND COMMAND qt_finalize_target)
+    qt_finalize_target(photo-snap)
 endif()
 
 include(GNUInstallDirs)
@@ -93,16 +124,16 @@ if(UNIX AND NOT APPLE)
     install(FILES resources/photo-snap.desktop DESTINATION share/applications)
 endif()
 
-# Qt 6.3 and newer can generate a platform-aware deployment script that
-# copies Qt libraries, plugins, and runtime dependencies beside the app.
-if(QT_VERSION_MAJOR EQUAL 6 AND COMMAND qt_generate_deploy_app_script)
+# Qt versions with QML deployment support generate scripts that copy Qt and
+# QML runtime dependencies beside the app.
+if(QT_VERSION_MAJOR EQUAL 6 AND COMMAND qt_generate_deploy_qml_app_script)
     set(PHOTOSNAP_QT_DEPLOY_OPTIONS)
     if(UNIX AND NOT APPLE AND Qt6Core_VERSION VERSION_GREATER_EQUAL "6.10")
         list(APPEND PHOTOSNAP_QT_DEPLOY_OPTIONS EXCLUDE_PLUGIN_TYPES egldeviceintegrations generic)
         set(QT_DEPLOY_USE_PATCHELF ON CACHE BOOL "Use patchelf when adjusting deployed Qt plugin RPATHs")
     endif()
 
-    qt_generate_deploy_app_script(
+    qt_generate_deploy_qml_app_script(
         TARGET photo-snap
         OUTPUT_SCRIPT photo_snap_deploy_script
         ${PHOTOSNAP_QT_DEPLOY_OPTIONS}
