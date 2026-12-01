@@ -3,6 +3,7 @@
 #include <QTransform>
 #include <QtMath>
 #include <algorithm>
+#include <cmath>
 
 namespace ImageTransform {
 
@@ -42,11 +43,17 @@ QImage cropNormalized(const QImage &source, const QRectF &normalizedRect)
     if (valid.width() <= 0.0 || valid.height() <= 0.0)
         return source.copy();
 
+    const auto stablePixelCoordinate = [](qreal coordinate) {
+        const qreal nearestPixel = std::round(coordinate);
+        return qAbs(coordinate - nearestPixel) < 0.000001 ? nearestPixel : coordinate;
+    };
     const QRect crop(
-        qMax(0, qFloor(valid.left() * source.width())),
-        qMax(0, qFloor(valid.top() * source.height())),
-        qMin(source.width(), qCeil(valid.width() * source.width())),
-        qMin(source.height(), qCeil(valid.height() * source.height())));
+        qBound(0, qFloor(stablePixelCoordinate(valid.left() * source.width())),
+               source.width()),
+        qBound(0, qFloor(stablePixelCoordinate(valid.top() * source.height())),
+               source.height()),
+        qMin(source.width(), qCeil(stablePixelCoordinate(valid.width() * source.width()))),
+        qMin(source.height(), qCeil(stablePixelCoordinate(valid.height() * source.height()))));
     return source.copy(crop.intersected(source.rect()));
 }
 

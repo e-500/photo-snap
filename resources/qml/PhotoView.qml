@@ -121,8 +121,11 @@ Item {
 
     WheelHandler {
         onWheel: function(event) {
-            var factor = event.angleDelta.y > 0 ? 1.25 : 1 / 1.25
-            root.zoomRequested(factor * root.zoomFactor, event.x, event.y)
+            var delta = event.angleDelta.y / 120
+            if (delta === 0)
+                delta = event.pixelDelta.y / 40
+            if (delta !== 0)
+                root.zoomRequested(delta, event.x, event.y)
             event.accepted = true
         }
     }

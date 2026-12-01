@@ -10,6 +10,7 @@ private slots:
     void quarterTurnsNormalize();
     void ninetyDegreeRotationKeepsOriginal();
     void centralCropIsDeterministic();
+    void integerCropDimensionsDoNotRoundUp();
 };
 
 void Phase2TransformTest::quarterTurnsNormalize()
@@ -45,6 +46,20 @@ void Phase2TransformTest::centralCropIsDeterministic()
     QCOMPARE(cropped.width(), 4);
     QCOMPARE(cropped.height(), 3);
     QCOMPARE(original.size(), QSize(8, 6));
+}
+
+void Phase2TransformTest::integerCropDimensionsDoNotRoundUp()
+{
+    QImage original(1920, 1080, QImage::Format_RGB32);
+    original.fill(Qt::black);
+    original.setPixelColor(123, 10, Qt::red);
+    const QRectF crop(123.0 / 1920.0, 10.0 / 1080.0,
+                      31.0 / 1920.0, 17.0 / 1080.0);
+
+    const QImage cropped = ImageTransform::cropNormalized(original, crop);
+
+    QCOMPARE(cropped.size(), QSize(31, 17));
+    QCOMPARE(cropped.pixelColor(0, 0), QColor(Qt::red));
 }
 
 QTEST_GUILESS_MAIN(Phase2TransformTest)

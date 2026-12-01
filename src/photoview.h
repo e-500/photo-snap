@@ -18,9 +18,12 @@
 
 #pragma once
 
+#include <QElapsedTimer>
 #include <QPointF>
 #include <QQuickWidget>
+#include <QSize>
 #include <QStringList>
+#include <QTimer>
 
 class PhotoImageProvider;
 class QDragEnterEvent;
@@ -38,24 +41,32 @@ public:
     void clearPhoto();
     void fitPhoto();
     void fitPhotoToRect(const QRect &viewportRect);
+    void fitPhotoToRect(const QRectF &viewportRect);
     void setCropMode(bool enabled);
     void setCropAspectRatio(qreal aspectRatio);
+    bool setCropPixelSize(const QSize &pixelSize);
+    bool setCropPhotoRect(const QRectF &photoRect);
     bool isCropMode() const;
     QRect cropViewportRect() const;
+    QRectF cropViewportRectF() const;
     QRectF mapViewportRectToPhoto(const QRectF &viewportRect) const;
     void showActualSize();
     void zoomIn();
     void zoomOut();
     qreal zoomFactor() const;
     bool hasPhoto() const;
+    QSize photoSize() const;
 
 signals:
     void zoomChanged(qreal factor);
+    void cropSelectionChanged();
     void filesDropped(const QStringList &paths);
     void clicked();
 
 private slots:
     void zoomAt(qreal factor, qreal anchorX, qreal anchorY);
+    void wheelZoom(qreal delta, qreal anchorX, qreal anchorY);
+    void advanceWheelZoom();
     void panBy(qreal dx, qreal dy);
 
 protected:
@@ -68,14 +79,22 @@ private:
     void updateCropViewportRect();
     void clampImagePosition();
     void syncRoot();
+    void stopWheelZoom();
 
     PhotoImageProvider *m_imageProvider = nullptr;
     QSize m_photoSize;
+    QSizeF m_cropPixelSize;
     QPointF m_imagePosition;
     QRectF m_cropViewportRect;
     QString m_imageSource;
     qreal m_zoom = 1.0;
     qreal m_cropAspectRatio = 1.0;
+    qreal m_wheelZoomVelocity = 0.0;
+    qreal m_wheelZoomTargetVelocity = 0.0;
+    QPointF m_wheelZoomAnchor;
+    QTimer m_wheelZoomTimer;
+    QElapsedTimer m_wheelZoomTickClock;
+    QElapsedTimer m_wheelZoomInputClock;
     quint64 m_imageRevision = 0;
     bool m_hasPhoto = false;
     bool m_fitToWindow = true;

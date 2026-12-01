@@ -7,6 +7,8 @@
 #include <QWheelEvent>
 #include <QtTest>
 
+#include <cmath>
+
 class PhotoViewTest final : public QObject
 {
     Q_OBJECT
@@ -14,9 +16,12 @@ class PhotoViewTest final : public QObject
 private slots:
     void qmlSceneLoads();
     void cropRatiosMapToPhotoCoordinates();
+    void manualCropSizeMapsToExactPixels();
     void panningKeepsCropInsidePhoto();
     void zoomCommandsUpdateTheQmlImage();
+    void resizeRecentersWithoutChangingZoom();
     void qmlMouseEventsPanPhoto();
+    void wheelResumeSameDirectionBoostsSpeed();
 };
 
 void PhotoViewTest::qmlSceneLoads()
@@ -46,6 +51,40 @@ void PhotoViewTest::cropRatiosMapToPhotoCoordinates()
     QCOMPARE(view.cropViewportRect(), QRect(30, 52, 240, 135));
     const QRectF mappedWide = view.mapViewportRectToPhoto(view.cropViewportRect());
     QVERIFY(qAbs(mappedWide.width() / mappedWide.height() - 16.0 / 9.0) < 0.0001);
+}
+
+void PhotoViewTest::manualCropSizeMapsToExactPixels()
+{
+    PhotoView view;
+    view.resize(300, 240);
+    view.setPhoto(QPixmap(400, 300));
+    view.setCropMode(true);
+
+    QVERIFY(view.setCropPixelSize(QSize(123, 77)));
+    QRectF mappedCrop = view.mapViewportRectToPhoto(view.cropViewportRectF());
+    QVERIFY(qAbs(mappedCrop.width() - 123.0) < 0.0001);
+    QVERIFY(qAbs(mappedCrop.height() - 77.0) < 0.0001);
+    QVERIFY(QRectF(0, 0, 400, 300).contains(mappedCrop));
+
+    view.zoomIn();
+    mappedCrop = view.mapViewportRectToPhoto(view.cropViewportRectF());
+    QVERIFY(qAbs(mappedCrop.width() - 123.0) < 0.0001);
+    QVERIFY(qAbs(mappedCrop.height() - 77.0) < 0.0001);
+    QVERIFY(QRectF(0, 0, 400, 300).contains(mappedCrop));
+
+    QVERIFY(QMetaObject::invokeMethod(&view, "panBy", Qt::DirectConnection,
+                                      Q_ARG(qreal, -10000.0), Q_ARG(qreal, 10000.0)));
+    mappedCrop = view.mapViewportRectToPhoto(view.cropViewportRectF());
+    QVERIFY(qAbs(mappedCrop.width() - 123.0) < 0.0001);
+    QVERIFY(qAbs(mappedCrop.height() - 77.0) < 0.0001);
+    QVERIFY(QRectF(0, 0, 400, 300).contains(mappedCrop));
+
+    view.resize(360, 270);
+    QApplication::processEvents();
+    mappedCrop = view.mapViewportRectToPhoto(view.cropViewportRectF());
+    QVERIFY(qAbs(mappedCrop.width() - 123.0) < 0.0001);
+    QVERIFY(qAbs(mappedCrop.height() - 77.0) < 0.0001);
+    QVERIFY(QRectF(0, 0, 400, 300).contains(mappedCrop));
 }
 
 void PhotoViewTest::panningKeepsCropInsidePhoto()
@@ -86,6 +125,28 @@ void PhotoViewTest::zoomCommandsUpdateTheQmlImage()
     QCOMPARE(view.zoomFactor(), qreal(0.8));
 }
 
+void PhotoViewTest::resizeRecentersWithoutChangingZoom()
+{
+    PhotoView view;
+    view.resize(400, 300);
+    view.setPhoto(QPixmap(800, 600));
+    view.show();
+    QApplication::processEvents();
+    view.zoomIn();
+    QVERIFY(QMetaObject::invokeMethod(&view, "panBy", Qt::DirectConnection,
+                                      Q_ARG(qreal, 40.0), Q_ARG(qreal, 30.0)));
+
+    const qreal zoom = view.zoomFactor();
+    view.resize(600, 500);
+    QApplication::processEvents();
+
+    QCOMPARE(view.zoomFactor(), zoom);
+    const qreal expectedX = (view.width() - 800.0 * zoom) / 2.0;
+    const qreal expectedY = (view.height() - 600.0 * zoom) / 2.0;
+    QCOMPARE(view.rootObject()->property("imageX").toReal(), expectedX);
+    QCOMPARE(view.rootObject()->property("imageY").toReal(), expectedY);
+}
+
 void PhotoViewTest::qmlMouseEventsPanPhoto()
 {
     PhotoView view;
@@ -113,7 +174,40 @@ void PhotoViewTest::qmlMouseEventsPanPhoto()
                            QPoint(), QPoint(0, 120), Qt::NoButton, Qt::NoModifier,
                            Qt::ScrollUpdate, false);
     QApplication::sendEvent(&view, &wheelEvent);
-    QCOMPARE(view.zoomFactor(), zoomBeforeWheel * 1.25);
+    QCOMPARE(view.zoomFactor(), zoomBeforeWheel);
+    QTRY_VERIFY_WITH_TIMEOUT(view.zoomFactor() > zoomBeforeWheel, 250);
+    const qreal firstWheelFrame = view.zoomFactor();
+    QTest::qWait(600);
+    const qreal settledZoom = view.zoomFactor();
+    QVERIFY(settledZoom > firstWheelFrame);
+    QTest::qWait(50);
+    QVERIFY(qAbs(view.zoomFactor() - settledZoom) < 0.0001);
+}
+
+void PhotoViewTest::wheelResumeSameDirectionBoostsSpeed()
+{
+    PhotoView resumedView;
+    PhotoView deceleratingView;
+    for (PhotoView *view : {&resumedView, &deceleratingView}) {
+        view->resize(400, 300);
+        view->setPhoto(QPixmap(800, 600));
+        QVERIFY(QMetaObject::invokeMethod(
+            view, "wheelZoom", Qt::DirectConnection,
+            Q_ARG(qreal, 1.0), Q_ARG(qreal, 200.0), Q_ARG(qreal, 150.0)));
+    }
+
+    QTest::qWait(130);
+    const qreal resumedStart = resumedView.zoomFactor();
+    const qreal deceleratingStart = deceleratingView.zoomFactor();
+    QVERIFY(QMetaObject::invokeMethod(
+        &resumedView, "wheelZoom", Qt::DirectConnection,
+        Q_ARG(qreal, 1.0), Q_ARG(qreal, 200.0), Q_ARG(qreal, 150.0)));
+    QTest::qWait(48);
+
+    const qreal resumedChange = std::log(resumedView.zoomFactor() / resumedStart);
+    const qreal deceleratingChange =
+        std::log(deceleratingView.zoomFactor() / deceleratingStart);
+    QVERIFY(resumedChange > deceleratingChange);
 }
 
 QTEST_MAIN(PhotoViewTest)
