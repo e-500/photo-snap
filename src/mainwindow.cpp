@@ -116,6 +116,7 @@ QIcon rotationArrowIcon(bool left)
     arrowHead << QPointF(3, 5) << QPointF(7, 2.5) << QPointF(7, 7.5);
     painter.setBrush(QApplication::palette().color(QPalette::ButtonText));
     painter.drawPolygon(arrowHead);
+    painter.end();
 
     if (!left)
         pixmap = pixmap.transformed(QTransform(-1, 0, 0, 1, 20, 0));
