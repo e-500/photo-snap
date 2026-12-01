@@ -79,7 +79,6 @@ private:
     QVBoxLayout *m_yearsLayout = nullptr;
     QLabel *m_emptyLabel = nullptr;
     QToolButton *m_scanButton = nullptr;
-    QToolButton *m_dateModeButton = nullptr;
     QProcess *m_scannerProcess = nullptr;
     QDialog *m_scanLogDialog = nullptr;
     QPlainTextEdit *m_scanLog = nullptr;

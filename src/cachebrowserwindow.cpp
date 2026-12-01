@@ -197,10 +197,6 @@ CacheBrowserWindow::CacheBrowserWindow(ImageCache *cache, QWidget *parent)
     auto *titleLayout = new QHBoxLayout(titleBar);
     titleLayout->setContentsMargins(8, 2, 4, 2);
     auto *title = new QLabel(tr("Library"), titleBar);
-    m_dateModeButton = new QToolButton(titleBar);
-    m_dateModeButton->setAutoRaise(true);
-    m_dateModeButton->setCheckable(true);
-    m_dateModeButton->setText(tr("By shooting date"));
     m_scanButton = new QToolButton(titleBar);
     m_scanButton->setAutoRaise(true);
     m_scanButton->setText(tr("Scan folder"));
@@ -209,18 +205,11 @@ CacheBrowserWindow::CacheBrowserWindow(ImageCache *cache, QWidget *parent)
     closeButton->setText(QStringLiteral("×"));
     closeButton->setToolTip(tr("Close cached photos"));
     titleLayout->addWidget(title);
-    titleLayout->addWidget(m_dateModeButton);
     titleLayout->addStretch(1);
     titleLayout->addWidget(m_scanButton);
     titleLayout->addWidget(closeButton);
     setTitleBarWidget(titleBar);
     connect(m_scanButton, &QToolButton::clicked, this, &CacheBrowserWindow::startScan);
-    connect(m_dateModeButton, &QToolButton::toggled, this, [this](bool creationDate) {
-        m_selectedImages.clear();
-        m_dateMode = creationDate ? ImageDateMode::CreationDate : ImageDateMode::ShootingDate;
-        m_dateModeButton->setText(creationDate ? tr("By creation date") : tr("By shooting date"));
-        refresh();
-    });
     connect(closeButton, &QToolButton::clicked, this, &QDockWidget::hide);
 
     auto *content = new QWidget(this);
