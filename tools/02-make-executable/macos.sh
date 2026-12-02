@@ -105,6 +105,23 @@ for framework in "${required_frameworks[@]}"; do
     fi
 done
 
+executable="$application/Contents/MacOS/photo-snap"
+if [[ ! -x "$executable" ]]; then
+    echo "Qt deployment verification failed: $executable is missing." >&2
+    exit 1
+fi
+
+framework_rpath='@executable_path/../Frameworks'
+if ! otool -l "$executable" | grep -F "path $framework_rpath " >/dev/null; then
+    echo "Adding the application bundle's framework search path..."
+    install_name_tool -add_rpath "$framework_rpath" "$executable"
+fi
+
+if ! otool -l "$executable" | grep -F "path $framework_rpath " >/dev/null; then
+    echo "Qt deployment verification failed: $executable does not search $framework_rpath." >&2
+    exit 1
+fi
+
 if command -v codesign >/dev/null 2>&1; then
     echo 'Ad-hoc signing the application bundle...'
     codesign --force --deep --sign - "$application"
