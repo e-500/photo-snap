@@ -18,15 +18,19 @@
 
 #pragma once
 
-#include <QGraphicsView>
+#include <QElapsedTimer>
+#include <QPointF>
+#include <QQuickWidget>
+#include <QSize>
 #include <QStringList>
+#include <QTimer>
 
-class QGraphicsPixmapItem;
-class QGraphicsScene;
-class QMouseEvent;
-class QPixmap;
+class PhotoImageProvider;
+class QDragEnterEvent;
+class QDropEvent;
+class QResizeEvent;
 
-class PhotoView final : public QGraphicsView
+class PhotoView final : public QQuickWidget
 {
     Q_OBJECT
 
@@ -36,29 +40,63 @@ public:
     void setPhoto(const QPixmap &pixmap);
     void clearPhoto();
     void fitPhoto();
+    void fitPhotoToRect(const QRect &viewportRect);
+    void fitPhotoToRect(const QRectF &viewportRect);
+    void setCropMode(bool enabled);
+    void setCropAspectRatio(qreal aspectRatio);
+    bool setCropPixelSize(const QSize &pixelSize);
+    bool setCropPhotoRect(const QRectF &photoRect);
+    bool isCropMode() const;
+    QRect cropViewportRect() const;
+    QRectF cropViewportRectF() const;
+    QRectF mapViewportRectToPhoto(const QRectF &viewportRect) const;
     void showActualSize();
     void zoomIn();
     void zoomOut();
     qreal zoomFactor() const;
     bool hasPhoto() const;
+    QSize photoSize() const;
 
 signals:
     void zoomChanged(qreal factor);
+    void cropSelectionChanged();
     void filesDropped(const QStringList &paths);
     void clicked();
 
+private slots:
+    void zoomAt(qreal factor, qreal anchorX, qreal anchorY);
+    void wheelZoom(qreal delta, qreal anchorX, qreal anchorY);
+    void advanceWheelZoom();
+    void panBy(qreal dx, qreal dy);
+
 protected:
-    void mousePressEvent(QMouseEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
-    void wheelEvent(QWheelEvent *event) override;
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dropEvent(QDropEvent *event) override;
 
 private:
-    void applyZoom(qreal factor);
+    void centerPhoto();
+    void updateCropViewportRect();
+    void clampImagePosition();
+    void syncRoot();
+    void stopWheelZoom();
 
-    QGraphicsScene *m_scene = nullptr;
-    QGraphicsPixmapItem *m_photoItem = nullptr;
+    PhotoImageProvider *m_imageProvider = nullptr;
+    QSize m_photoSize;
+    QSizeF m_cropPixelSize;
+    QPointF m_imagePosition;
+    QRectF m_cropViewportRect;
+    QString m_imageSource;
     qreal m_zoom = 1.0;
+    qreal m_cropAspectRatio = 1.0;
+    qreal m_wheelZoomVelocity = 0.0;
+    qreal m_wheelZoomTargetVelocity = 0.0;
+    QPointF m_wheelZoomAnchor;
+    QTimer m_wheelZoomTimer;
+    QElapsedTimer m_wheelZoomTickClock;
+    QElapsedTimer m_wheelZoomInputClock;
+    quint64 m_imageRevision = 0;
+    bool m_hasPhoto = false;
     bool m_fitToWindow = true;
+    bool m_cropMode = false;
 };

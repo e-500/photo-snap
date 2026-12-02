@@ -86,8 +86,8 @@ if ($LASTEXITCODE -ne 0) {
         Write-Host 'MISSING: CMake could not configure the selected C++ toolchain.' -ForegroundColor Red
         Write-Host 'Install Visual Studio 2022 Build Tools with the “Desktop development with C++” workload and Windows 10/11 SDK, then rerun this script.'
     } else {
-        Write-Host 'MISSING: Qt Widgets development files for the selected Visual C++ architecture.' -ForegroundColor Red
-        Write-Host 'Install Qt 6 or Qt 5 with the matching MSVC 64-bit kit using the Qt Online Installer: https://www.qt.io/download-qt-installer-oss'
+        Write-Host 'MISSING: Qt Widgets, Quick, and Quick Widgets development files for the selected Visual C++ architecture.' -ForegroundColor Red
+        Write-Host 'Install Qt 6 or Qt 5.15 with the matching MSVC 64-bit kit and Quick modules using the Qt Online Installer: https://www.qt.io/download-qt-installer-oss'
         Write-Host 'Set CMAKE_PREFIX_PATH to the kit folder (for example C:\Qt\6.x\msvc2022_64), or set Qt6_DIR to its lib\cmake\Qt6 folder, then rerun this script.'
     }
     Write-Host "Configuration log: $configureLog"
@@ -97,10 +97,10 @@ if ($LASTEXITCODE -ne 0) {
 
 $qtEntry = Select-String -Path (Join-Path $buildDirectory 'CMakeCache.txt') -Pattern '^Qt(6|5)_DIR:PATH=' | Select-Object -First 1
 if ($qtEntry -and $qtEntry.Line -match '^Qt(6|5)_DIR:PATH=') {
-    Write-Host "OK: Qt $($Matches[1]) Widgets"
+    Write-Host "OK: Qt $($Matches[1]) Widgets and Quick"
 } else {
-    Write-Host 'MISSING: Qt Widgets was not selected by CMake.' -ForegroundColor Red
-    Write-Host 'Install Qt 6 or Qt 5 with a matching MSVC kit using https://www.qt.io/download-qt-installer-oss, then set CMAKE_PREFIX_PATH to that kit folder.'
+    Write-Host 'MISSING: Qt Quick Widgets was not selected by CMake.' -ForegroundColor Red
+    Write-Host 'Install Qt 6 or Qt 5.15 with a matching MSVC kit and Quick modules using https://www.qt.io/download-qt-installer-oss, then set CMAKE_PREFIX_PATH to that kit folder.'
     Write-Host "Build directory kept for inspection: $buildDirectory"
     exit 1
 }

@@ -25,7 +25,7 @@ jobs:
         with:
           version: "6.9.2"
           arch: "clang_64"
-          archives: qtbase qtsvg
+          archives: qtbase qtdeclarative qtsvg
           cache: true
           setup-python: false
 

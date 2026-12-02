@@ -93,10 +93,10 @@ if [[ -z "$deploy_tool" ]]; then
 fi
 
 echo "Deploying Qt frameworks with: $deploy_tool"
-"$deploy_tool" "$application" -always-overwrite -verbose=1
+"$deploy_tool" "$application" -always-overwrite -verbose=1 -qmldir="$project_root/resources/qml"
 
 framework_dir="$application/Contents/Frameworks"
-required_frameworks=(QtCore QtGui QtWidgets QtNetwork QtSql)
+required_frameworks=(QtCore QtGui QtWidgets QtNetwork QtSql QtQml QtQuick QtQuickWidgets)
 for framework in "${required_frameworks[@]}"; do
     framework_path="$framework_dir/$framework.framework/Versions/A/$framework"
     if [[ ! -f "$framework_path" ]]; then

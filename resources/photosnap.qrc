@@ -2,4 +2,7 @@
   <qresource prefix="/icons">
     <file alias="photosnap.png">photosnap.png</file>
   </qresource>
+  <qresource prefix="/qml">
+    <file alias="PhotoView.qml">qml/PhotoView.qml</file>
+  </qresource>
 </RCC>
