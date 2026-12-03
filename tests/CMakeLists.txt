@@ -169,3 +169,24 @@ add_test(NAME photo-snap-photo-view COMMAND photo-snap-photo-view-tests)
 set_tests_properties(photo-snap-photo-view PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
 )
+
+add_executable(photo-snap-scan-folder-cache-tests
+    scan_folder_cache_test.cpp
+    ../src/imagecache.cpp
+    ../src/imagecache.h
+    ../src/imagemetadata.cpp
+    ../src/imagemetadata.h
+)
+target_include_directories(photo-snap-scan-folder-cache-tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(photo-snap-scan-folder-cache-tests
+    PRIVATE
+        Qt${QT_VERSION_MAJOR}::Core
+        Qt${QT_VERSION_MAJOR}::Gui
+        Qt${QT_VERSION_MAJOR}::Sql
+        Qt${QT_VERSION_MAJOR}::Network
+        Qt${QT_VERSION_MAJOR}::Test
+)
+if(QT_VERSION_MAJOR EQUAL 6 AND TARGET Qt6::QSQLiteDriverPlugin)
+    qt_import_plugins(photo-snap-scan-folder-cache-tests INCLUDE Qt6::QSQLiteDriverPlugin)
+endif()
+add_test(NAME photo-snap-scan-folder-cache COMMAND photo-snap-scan-folder-cache-tests)

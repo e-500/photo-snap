@@ -51,6 +51,10 @@ constexpr quint8 RelinkImageRequest = 12;
 constexpr quint8 UpdateHashRequest = 13;
 constexpr quint8 UpdateGpsRequest = 15;
 constexpr quint8 ListUnhashedPathsRequest = 14;
+constexpr quint8 ListScanFoldersRequest = 16;
+constexpr quint8 AddScanFolderRequest = 17;
+constexpr quint8 RemoveScanFolderRequest = 18;
+constexpr quint8 MarkScanFolderCompletedRequest = 19;
 constexpr quint32 MaximumResponseSize = 256u * 1024u * 1024u;
 
 QByteArray encodeImageList(const QVector<ImageMetadata> &images)
@@ -281,6 +285,14 @@ bool ImageCache::openDatabase()
             "content_hash BLOB, "
             "is_hidden INTEGER NOT NULL DEFAULT 0, "
             "cached_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"))) {
+        m_error = query.lastError().text();
+        m_databaseHolder->database.close();
+        return false;
+    }
+    if (!query.exec(QStringLiteral(
+            "CREATE TABLE IF NOT EXISTS scan_folders ("
+            "path TEXT PRIMARY KEY, "
+            "last_completed_scan TEXT)"))) {
         m_error = query.lastError().text();
         m_databaseHolder->database.close();
         return false;
@@ -905,6 +917,216 @@ bool ImageCache::unhideImage(const QString &path)
     return true;
 }
 
+bool ImageCache::scanFolders(QVector<ScanFolder> *folders)
+{
+    if (!folders || (!m_initialized && !initialize()))
+        return false;
+
+    if (!m_isServer) {
+        QByteArray request;
+        QDataStream stream(&request, QIODevice::WriteOnly);
+        stream << ListScanFoldersRequest;
+        QByteArray payload;
+        if (!sendRequestToService(request, &payload))
+            return false;
+        QDataStream response(payload);
+        bool success = false;
+        QString error;
+        quint32 count = 0;
+        response >> success >> error >> count;
+        if (!success) {
+            m_error = error;
+            return false;
+        }
+        if (count > 1000000) {
+            m_error = QStringLiteral("The cache service returned an invalid scan-folder count.");
+            return false;
+        }
+        QVector<ScanFolder> result;
+        result.reserve(static_cast<qsizetype>(count));
+        for (quint32 index = 0; index < count; ++index) {
+            ScanFolder folder;
+            response >> folder.path >> folder.lastCompletedScan;
+            if (response.status() != QDataStream::Ok) {
+                m_error = QStringLiteral("The cache service returned invalid scan-folder data.");
+                return false;
+            }
+            result.append(std::move(folder));
+        }
+        *folders = std::move(result);
+        m_error.clear();
+        return true;
+    }
+
+    QVector<ScanFolder> result;
+    QSqlQuery query(m_databaseHolder->database);
+    if (!query.exec(QStringLiteral("SELECT path, last_completed_scan FROM scan_folders ORDER BY path"))) {
+        m_error = query.lastError().text();
+        return false;
+    }
+    while (query.next())
+        result.append({query.value(0).toString(), query.value(1).toString()});
+    *folders = std::move(result);
+    m_error.clear();
+    return true;
+}
+
+bool ImageCache::addScanFolder(const QString &path)
+{
+    if (path.isEmpty() || (!m_initialized && !initialize())) {
+        if (path.isEmpty())
+            m_error = QStringLiteral("A scan folder requires a path.");
+        return false;
+    }
+    if (!m_isServer) {
+        QByteArray request;
+        QDataStream stream(&request, QIODevice::WriteOnly);
+        stream << AddScanFolderRequest << path;
+        QByteArray payload;
+        if (!sendRequestToService(request, &payload))
+            return false;
+        QDataStream response(payload);
+        bool success = false;
+        QString error;
+        bool inserted = false;
+        response >> success >> error >> inserted;
+        Q_UNUSED(inserted);
+        m_error = success ? QString() : error;
+        return success;
+    }
+
+    QSqlQuery query(m_databaseHolder->database);
+    query.prepare(QStringLiteral("INSERT OR IGNORE INTO scan_folders (path) VALUES (:path)"));
+    query.bindValue(QStringLiteral(":path"), path);
+    if (!query.exec()) {
+        m_error = query.lastError().text();
+        return false;
+    }
+    m_error.clear();
+    return true;
+}
+
+bool ImageCache::removeScanFolder(const QString &path)
+{
+    if (path.isEmpty() || (!m_initialized && !initialize())) {
+        if (path.isEmpty())
+            m_error = QStringLiteral("A scan folder requires a path.");
+        return false;
+    }
+    if (!m_isServer) {
+        QByteArray request;
+        QDataStream stream(&request, QIODevice::WriteOnly);
+        stream << RemoveScanFolderRequest << path;
+        QByteArray payload;
+        if (!sendRequestToService(request, &payload))
+            return false;
+        QDataStream response(payload);
+        bool success = false;
+        QString error;
+        bool removed = false;
+        response >> success >> error >> removed;
+        m_error = success ? QString() : error;
+        return success && removed;
+    }
+
+    const QString root = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    if (!m_databaseHolder->database.transaction()) {
+        m_error = m_databaseHolder->database.lastError().text();
+        return false;
+    }
+
+    QStringList catalogPaths;
+    QSqlQuery selectQuery(m_databaseHolder->database);
+    if (!selectQuery.exec(QStringLiteral("SELECT path FROM image_cache"))) {
+        m_error = selectQuery.lastError().text();
+        m_databaseHolder->database.rollback();
+        return false;
+    }
+    const QDir rootDirectory(root);
+    while (selectQuery.next()) {
+        const QString candidate = QDir::cleanPath(QFileInfo(selectQuery.value(0).toString()).absoluteFilePath());
+        const QString relativePath = QDir::fromNativeSeparators(rootDirectory.relativeFilePath(candidate));
+        const QString parentPrefix = QStringLiteral("../");
+        const bool samePath = QString::compare(candidate, root,
+#ifdef Q_OS_WIN
+                                                Qt::CaseInsensitive
+#else
+                                                Qt::CaseSensitive
+#endif
+                                                ) == 0;
+        const bool insideFolder = !samePath && !relativePath.startsWith(parentPrefix)
+            && relativePath != QStringLiteral("..") && !QDir::isAbsolutePath(relativePath);
+        if (samePath || insideFolder)
+            catalogPaths.append(selectQuery.value(0).toString());
+    }
+    selectQuery.finish();
+
+    QSqlQuery deleteImageQuery(m_databaseHolder->database);
+    deleteImageQuery.prepare(QStringLiteral("DELETE FROM image_cache WHERE path = :path"));
+    for (const QString &catalogPath : std::as_const(catalogPaths)) {
+        deleteImageQuery.bindValue(QStringLiteral(":path"), catalogPath);
+        if (!deleteImageQuery.exec()) {
+            m_error = deleteImageQuery.lastError().text();
+            m_databaseHolder->database.rollback();
+            return false;
+        }
+    }
+    QSqlQuery deleteFolderQuery(m_databaseHolder->database);
+    deleteFolderQuery.prepare(QStringLiteral("DELETE FROM scan_folders WHERE path = :path"));
+    deleteFolderQuery.bindValue(QStringLiteral(":path"), path);
+    if (!deleteFolderQuery.exec()) {
+        m_error = deleteFolderQuery.lastError().text();
+        m_databaseHolder->database.rollback();
+        return false;
+    }
+    if (!m_databaseHolder->database.commit()) {
+        m_error = m_databaseHolder->database.lastError().text();
+        m_databaseHolder->database.rollback();
+        return false;
+    }
+    m_error.clear();
+    return true;
+}
+
+bool ImageCache::markScanFolderCompleted(const QString &path, const QString &completedAt)
+{
+    if (path.isEmpty() || completedAt.isEmpty() || (!m_initialized && !initialize())) {
+        if (path.isEmpty() || completedAt.isEmpty())
+            m_error = QStringLiteral("A completed scan requires a path and datetime.");
+        return false;
+    }
+    if (!m_isServer) {
+        QByteArray request;
+        QDataStream stream(&request, QIODevice::WriteOnly);
+        stream << MarkScanFolderCompletedRequest << path << completedAt;
+        QByteArray payload;
+        if (!sendRequestToService(request, &payload))
+            return false;
+        QDataStream response(payload);
+        bool success = false;
+        QString error;
+        bool updated = false;
+        response >> success >> error >> updated;
+        m_error = success ? QString() : error;
+        return success && updated;
+    }
+
+    QSqlQuery query(m_databaseHolder->database);
+    query.prepare(QStringLiteral("UPDATE scan_folders SET last_completed_scan = :completed_at WHERE path = :path"));
+    query.bindValue(QStringLiteral(":completed_at"), completedAt);
+    query.bindValue(QStringLiteral(":path"), path);
+    if (!query.exec()) {
+        m_error = query.lastError().text();
+        return false;
+    }
+    if (query.numRowsAffected() == 0) {
+        m_error = QStringLiteral("The scan folder is no longer registered.");
+        return false;
+    }
+    m_error.clear();
+    return true;
+}
+
 bool ImageCache::updateImageShootingDateTime(const QString &path, const QString &dateTime,
                                             const QString &updateDateTime)
 {
@@ -1185,6 +1407,61 @@ void ImageCache::handleClient(QLocalSocket *socket, const QByteArray &request)
             while (query.next()) paths.append(query.value(0).toString());
             payload = encodePaths(paths);
         }
+    } else if (operation == ListScanFoldersRequest) {
+        QSqlQuery query(m_databaseHolder->database);
+        if (!query.exec(QStringLiteral("SELECT path, last_completed_scan FROM scan_folders ORDER BY path"))) {
+            payload = encodeError(query.lastError().text());
+        } else {
+            QVector<ScanFolder> folders;
+            while (query.next())
+                folders.append({query.value(0).toString(), query.value(1).toString()});
+            QByteArray result;
+            QDataStream response(&result, QIODevice::WriteOnly);
+            response << true << QString() << static_cast<quint32>(folders.size());
+            for (const ScanFolder &folder : std::as_const(folders))
+                response << folder.path << folder.lastCompletedScan;
+            payload = result;
+        }
+    } else if (operation == AddScanFolderRequest) {
+        QString path;
+        requestStream >> path;
+        bool success = false;
+        QString error;
+        if (requestStream.status() != QDataStream::Ok || path.isEmpty()) {
+            error = QStringLiteral("The cache action sent an invalid scan-folder path.");
+        } else {
+            success = addScanFolder(path);
+            if (!success)
+                error = m_error;
+        }
+        payload = encodeAdded(success, error);
+    } else if (operation == RemoveScanFolderRequest) {
+        QString path;
+        requestStream >> path;
+        bool success = false;
+        QString error;
+        if (requestStream.status() != QDataStream::Ok || path.isEmpty()) {
+            error = QStringLiteral("The cache action sent an invalid scan-folder path.");
+        } else {
+            success = removeScanFolder(path);
+            if (!success)
+                error = m_error;
+        }
+        payload = encodeAdded(success, error);
+    } else if (operation == MarkScanFolderCompletedRequest) {
+        QString path;
+        QString completedAt;
+        requestStream >> path >> completedAt;
+        bool success = false;
+        QString error;
+        if (requestStream.status() != QDataStream::Ok || path.isEmpty() || completedAt.isEmpty()) {
+            error = QStringLiteral("The cache action sent an invalid scan completion.");
+        } else {
+            success = markScanFolderCompleted(path, completedAt);
+            if (!success)
+                error = m_error;
+        }
+        payload = encodeAdded(success, error);
     } else if (operation == AddImageRequest) {
         ImageMetadata image;
         requestStream >> image.path >> image.sizeBytes >> image.format >> image.shootingDateTime

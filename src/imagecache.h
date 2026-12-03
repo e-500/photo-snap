@@ -44,6 +44,12 @@ struct ImageMetadata
     QByteArray contentHash;
 };
 
+struct ScanFolder
+{
+    QString path;
+    QString lastCompletedScan;
+};
+
 enum class ImageDateMode : quint8
 {
     ShootingDate = 0,
@@ -78,6 +84,10 @@ public:
     bool hideImage(const QString &path);
     bool unhideImage(const QString &path);
     bool deleteImageEntry(const QString &path);
+    bool scanFolders(QVector<ScanFolder> *folders);
+    bool addScanFolder(const QString &path);
+    bool removeScanFolder(const QString &path);
+    bool markScanFolderCompleted(const QString &path, const QString &completedAt);
     bool updateImageShootingDateTime(const QString &path, const QString &dateTime,
                                     const QString &updateDateTime = QString());
     bool isAvailable() const;

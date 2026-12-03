@@ -53,6 +53,8 @@ set(PHOTOSNAP_SOURCES
     src/core/ImageFilters.h
     src/ui/AdjustmentPanel.cpp
     src/ui/AdjustmentPanel.h
+    src/ui/ScanFolderDialog.cpp
+    src/ui/ScanFolderDialog.h
     src/commands/AdjustmentCommand.cpp
     src/commands/AdjustmentCommand.h
     src/core/ImageExporter.cpp
