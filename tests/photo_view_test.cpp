@@ -17,6 +17,8 @@ private slots:
     void qmlSceneLoads();
     void cropRatiosMapToPhotoCoordinates();
     void manualCropSizeMapsToExactPixels();
+    void cropHandleResizeKeepsSelectionCentered();
+    void cropHandleResizePreservesAspectRatio();
     void panningKeepsCropInsidePhoto();
     void zoomCommandsUpdateTheQmlImage();
     void resizeRecentersWithoutChangingZoom();
@@ -85,6 +87,60 @@ void PhotoViewTest::manualCropSizeMapsToExactPixels()
     QVERIFY(qAbs(mappedCrop.width() - 123.0) < 0.0001);
     QVERIFY(qAbs(mappedCrop.height() - 77.0) < 0.0001);
     QVERIFY(QRectF(0, 0, 400, 300).contains(mappedCrop));
+}
+
+void PhotoViewTest::cropHandleResizeKeepsSelectionCentered()
+{
+    PhotoView view;
+    view.resize(400, 300);
+    view.show();
+    QApplication::processEvents();
+    view.setPhoto(QPixmap(400, 300));
+    view.setCropMode(true);
+    QApplication::processEvents();
+
+    QSignalSpy clickedSpy(&view, &PhotoView::clicked);
+    const QRectF before = view.mapViewportRectToPhoto(view.cropViewportRectF());
+    const QPoint start(qRound(view.cropViewportRectF().left()),
+                       qRound(view.cropViewportRectF().top()));
+    QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, start);
+    QTest::mouseMove(&view, start - QPoint(10, 10), 20);
+    QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier,
+                        start - QPoint(10, 10));
+
+    const QRectF after = view.mapViewportRectToPhoto(view.cropViewportRectF());
+    QCOMPARE(clickedSpy.count(), 0);
+    QVERIFY(after.width() > before.width());
+    QVERIFY(after.height() > before.height());
+    QVERIFY(qAbs(after.center().x() - before.center().x()) < 0.001);
+    QVERIFY(qAbs(after.center().y() - before.center().y()) < 0.001);
+    QCOMPARE(view.cropViewportRectF().center(),
+             QPointF(view.width() / 2.0, view.height() / 2.0));
+}
+
+void PhotoViewTest::cropHandleResizePreservesAspectRatio()
+{
+    PhotoView view;
+    view.resize(400, 300);
+    view.show();
+    QApplication::processEvents();
+    view.setPhoto(QPixmap(400, 300));
+    view.setCropAspectRatio(16.0 / 9.0);
+    view.setCropMode(true);
+    QApplication::processEvents();
+
+    const QRectF before = view.cropViewportRectF();
+    const QPoint start(qRound(before.left()), qRound(before.top()));
+    QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, start);
+    QTest::mouseMove(&view, start - QPoint(10, 10), 20);
+    QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier,
+                        start - QPoint(10, 10));
+
+    const QRectF after = view.cropViewportRectF();
+    QVERIFY(after.width() > before.width());
+    QVERIFY(after.height() > before.height());
+    QVERIFY(qAbs(after.width() / after.height() - 16.0 / 9.0) < 0.001);
+    QCOMPARE(after.center(), QPointF(view.width() / 2.0, view.height() / 2.0));
 }
 
 void PhotoViewTest::panningKeepsCropInsidePhoto()

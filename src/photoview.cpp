@@ -86,6 +86,12 @@ PhotoView::PhotoView(QWidget *parent)
             this, SLOT(panBy(qreal,qreal)));
     connect(root, SIGNAL(zoomRequested(double,double,double)),
             this, SLOT(wheelZoom(qreal,qreal,qreal)));
+    connect(root, SIGNAL(cropResizeStarted(double,double,double,double)),
+            this, SLOT(beginCropResize(qreal,qreal,qreal,qreal)));
+    connect(root, SIGNAL(cropResizeRequested(double,double)),
+            this, SLOT(resizeCrop(qreal,qreal)));
+    connect(root, SIGNAL(cropResizeFinished()),
+            this, SLOT(finishCropResize()));
     m_wheelZoomTimer.setInterval(16);
     m_wheelZoomTimer.setTimerType(Qt::PreciseTimer);
     connect(&m_wheelZoomTimer, &QTimer::timeout,
@@ -103,6 +109,7 @@ void PhotoView::setPhoto(const QPixmap &pixmap)
     m_cropMode = false;
     m_cropViewportRect = {};
     m_cropPixelSize = {};
+    m_cropResizeActive = false;
     m_fitToWindow = true;
     m_zoom = 1.0;
     m_imagePosition = {};
@@ -119,6 +126,7 @@ void PhotoView::clearPhoto()
     m_cropMode = false;
     m_cropViewportRect = {};
     m_cropPixelSize = {};
+    m_cropResizeActive = false;
     m_fitToWindow = false;
     m_zoom = 1.0;
     m_imagePosition = {};
@@ -190,6 +198,7 @@ void PhotoView::setCropMode(bool enabled)
 {
     stopWheelZoom();
     m_cropMode = enabled;
+    m_cropResizeActive = false;
     if (!enabled)
         m_cropPixelSize = {};
     updateCropViewportRect();
@@ -432,6 +441,78 @@ void PhotoView::panBy(qreal dx, qreal dy)
     syncRoot();
     if (m_cropMode)
         emit cropSelectionChanged();
+}
+
+void PhotoView::beginCropResize(qreal horizontalDirection,
+                                qreal verticalDirection,
+                                qreal pointerX, qreal pointerY)
+{
+    if (!hasPhoto() || !m_cropMode || m_cropViewportRect.isEmpty()
+        || m_zoom <= 0.0) {
+        return;
+    }
+
+    stopWheelZoom();
+    m_cropResizeStartPhotoRect = mapViewportRectToPhoto(m_cropViewportRect);
+    m_cropResizeStartPosition = QPointF(pointerX, pointerY);
+    m_cropResizeStartZoom = m_zoom;
+    m_cropResizeHorizontalDirection = horizontalDirection;
+    m_cropResizeVerticalDirection = verticalDirection;
+    m_cropResizeActive = !m_cropResizeStartPhotoRect.isEmpty();
+}
+
+void PhotoView::resizeCrop(qreal pointerX, qreal pointerY)
+{
+    if (!m_cropResizeActive || m_cropResizeStartZoom <= 0.0)
+        return;
+
+    const QPointF center = m_cropResizeStartPhotoRect.center();
+    const qreal deltaX = (pointerX - m_cropResizeStartPosition.x())
+        / m_cropResizeStartZoom;
+    const qreal deltaY = (pointerY - m_cropResizeStartPosition.y())
+        / m_cropResizeStartZoom;
+    const qreal maximumWidth = qMin(
+        2.0 * qMin(center.x(), m_photoSize.width() - center.x()),
+        width() / m_cropResizeStartZoom);
+    const qreal maximumHeight = qMin(
+        2.0 * qMin(center.y(), m_photoSize.height() - center.y()),
+        height() / m_cropResizeStartZoom);
+    if (maximumWidth <= 0.0 || maximumHeight <= 0.0)
+        return;
+
+    qreal cropWidth = m_cropResizeStartPhotoRect.width()
+        + 2.0 * m_cropResizeHorizontalDirection * deltaX;
+    qreal cropHeight = m_cropResizeStartPhotoRect.height()
+        + 2.0 * m_cropResizeVerticalDirection * deltaY;
+    if (m_cropAspectRatio > 0.0) {
+        const qreal ratio = m_cropAspectRatio;
+        const qreal maximumAspectWidth =
+            qMin(maximumWidth, maximumHeight * ratio);
+        const qreal projectedWidth =
+            (ratio * ratio * cropWidth + ratio * cropHeight)
+            / (1.0 + ratio * ratio);
+        cropWidth = std::clamp(projectedWidth,
+                               qMin(qreal(1.0), maximumAspectWidth),
+                               maximumAspectWidth);
+        cropHeight = cropWidth / ratio;
+    } else {
+        cropWidth = std::clamp(cropWidth, qMin(qreal(1.0), maximumWidth),
+                               maximumWidth);
+        cropHeight = std::clamp(cropHeight, qMin(qreal(1.0), maximumHeight),
+                                maximumHeight);
+    }
+
+    m_cropPixelSize = QSizeF(cropWidth, cropHeight);
+    updateCropViewportRect();
+    m_imagePosition = m_cropViewportRect.center() - center * m_zoom;
+    clampImagePosition();
+    syncRoot();
+    emit cropSelectionChanged();
+}
+
+void PhotoView::finishCropResize()
+{
+    m_cropResizeActive = false;
 }
 
 void PhotoView::resizeEvent(QResizeEvent *event)
