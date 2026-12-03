@@ -16,6 +16,10 @@ Item {
     signal photoClicked()
     signal panRequested(real dx, real dy)
     signal zoomRequested(real factor, real anchorX, real anchorY)
+    signal cropResizeStarted(real horizontalDirection, real verticalDirection,
+                             real pointerX, real pointerY)
+    signal cropResizeRequested(real pointerX, real pointerY)
+    signal cropResizeFinished()
 
     Rectangle {
         anchors.fill: parent
@@ -39,6 +43,7 @@ Item {
     Item {
         anchors.fill: parent
         visible: root.cropMode
+        z: 1
 
         Rectangle {
             x: 0
@@ -93,6 +98,56 @@ Item {
                     width: parent.width
                     height: 1
                     color: "#a6ffffff"
+                }
+            }
+        }
+
+        Repeater {
+            model: 4
+            delegate: Rectangle {
+                property int cornerIndex: index
+                property real horizontalDirection: cornerIndex % 2 === 0 ? -1 : 1
+                property real verticalDirection: cornerIndex < 2 ? -1 : 1
+
+                x: (cornerIndex % 2 === 0 ? root.cropRect.x
+                                          : root.cropRect.x + root.cropRect.width)
+                   - width / 2
+                y: (cornerIndex < 2 ? root.cropRect.y
+                                    : root.cropRect.y + root.cropRect.height)
+                   - height / 2
+                width: 14
+                height: 14
+                radius: 7
+                color: "#f4f4f4"
+                border.color: "#20242b"
+                border.width: 1
+                z: 1
+
+                MouseArea {
+                    anchors.fill: parent
+                    preventStealing: true
+                    hoverEnabled: true
+                    cursorShape: index === 0 || index === 3
+                                 ? Qt.SizeFDiagCursor : Qt.SizeBDiagCursor
+                    property real pressX: 0
+                    property real pressY: 0
+
+                    onPressed: function(mouse) {
+                        var point = mapToItem(root, mouse.x, mouse.y)
+                        pressX = point.x
+                        pressY = point.y
+                        root.cropResizeStarted(parent.horizontalDirection,
+                                               parent.verticalDirection,
+                                               pressX, pressY)
+                    }
+                    onPositionChanged: function(mouse) {
+                        if (!pressed)
+                            return
+                        var point = mapToItem(root, mouse.x, mouse.y)
+                        root.cropResizeRequested(point.x, point.y)
+                    }
+                    onReleased: root.cropResizeFinished()
+                    onCanceled: root.cropResizeFinished()
                 }
             }
         }

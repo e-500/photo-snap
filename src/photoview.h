@@ -68,6 +68,10 @@ private slots:
     void wheelZoom(qreal delta, qreal anchorX, qreal anchorY);
     void advanceWheelZoom();
     void panBy(qreal dx, qreal dy);
+    void beginCropResize(qreal horizontalDirection, qreal verticalDirection,
+                         qreal pointerX, qreal pointerY);
+    void resizeCrop(qreal pointerX, qreal pointerY);
+    void finishCropResize();
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
@@ -86,9 +90,14 @@ private:
     QSizeF m_cropPixelSize;
     QPointF m_imagePosition;
     QRectF m_cropViewportRect;
+    QRectF m_cropResizeStartPhotoRect;
+    QPointF m_cropResizeStartPosition;
     QString m_imageSource;
     qreal m_zoom = 1.0;
     qreal m_cropAspectRatio = 1.0;
+    qreal m_cropResizeHorizontalDirection = 0.0;
+    qreal m_cropResizeVerticalDirection = 0.0;
+    qreal m_cropResizeStartZoom = 0.0;
     qreal m_wheelZoomVelocity = 0.0;
     qreal m_wheelZoomTargetVelocity = 0.0;
     QPointF m_wheelZoomAnchor;
@@ -99,4 +108,5 @@ private:
     bool m_hasPhoto = false;
     bool m_fitToWindow = true;
     bool m_cropMode = false;
+    bool m_cropResizeActive = false;
 };

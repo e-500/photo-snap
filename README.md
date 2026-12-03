@@ -34,7 +34,7 @@ For each photo, the cache records its path, metadata, thumbnail, and a SHA-256 c
 ## Made for everyday photo sorting
 
 - **See your whole archive together.** Scan multiple folders and browse them in a single library.
-- **Edit without replacing the originals.** Stage rotation, preset or pixel-sized crops, and image adjustments in the detail panels, then confirm or cancel them together.
+- **Edit without replacing the originals.** Stage rotation, preset or pixel-sized crops, resize crops with their corner handles, and adjust images in the detail panels, then confirm or cancel them together.
 - **Undo and redo edits.** Changes are reversible until the photo is closed or a new photo is opened.
 - **Export at full resolution.** Save the edited image as JPEG, PNG or TIFF while keeping the source file unchanged.
 - **Find photos by date.** Explore collapsed year and month sections using shooting or creation dates.
