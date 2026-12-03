@@ -20,7 +20,9 @@
 
 #include "imagecache.h"
 #include "imagelibrarywidget.h"
+#include "ui/ScanFolderDialog.h"
 
+#include <QDateTime>
 #include <QGridLayout>
 #include <QFrame>
 #include <QEvent>
@@ -333,6 +335,14 @@ CacheBrowserWindow::CacheBrowserWindow(ImageCache *cache, QWidget *parent)
         m_stopScanButton->setEnabled(false);
         m_scanPaused = false;
         refresh();
+        const bool completed = m_scanCompleted || output.contains(QStringLiteral("Scan complete."));
+        if (completed && exitStatus == QProcess::NormalExit && exitCode == 0) {
+            const QString completedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+            if (!m_cache->markScanFolderCompleted(m_scanningFolder, completedAt))
+                m_scanLog->appendPlainText(tr("Could not save scan completion time: %1").arg(m_cache->errorString()));
+        }
+        m_scanningFolder.clear();
+        m_scanCompleted = false;
         if (exitStatus != QProcess::NormalExit || exitCode != 0) {
             m_scanLog->appendPlainText(tr("Scanner exited with code %1.").arg(exitCode));
         }
@@ -344,6 +354,8 @@ CacheBrowserWindow::CacheBrowserWindow(ImageCache *cache, QWidget *parent)
         m_scanButton->setText(tr("Scan folder"));
         m_pauseResumeButton->setEnabled(false);
         m_stopScanButton->setEnabled(false);
+        m_scanningFolder.clear();
+        m_scanCompleted = false;
         m_scanLog->appendPlainText(tr("Could not start scanner: %1").arg(m_scannerProcess->errorString()));
         m_scanLogDialog->show();
     });
@@ -355,10 +367,16 @@ void CacheBrowserWindow::startScan()
     if (!m_scannerProcess || m_scannerProcess->state() != QProcess::NotRunning)
         return;
 
-    const QString folder = QFileDialog::getExistingDirectory(this, tr("Choose a folder to scan"), QDir::homePath());
-    if (folder.isEmpty())
-        return;
+    ScanFolderDialog dialog(m_cache, this);
+    connect(&dialog, &ScanFolderDialog::scanRequested, this, &CacheBrowserWindow::startScanPath);
+    dialog.exec();
+    refresh();
+}
 
+void CacheBrowserWindow::startScanPath(const QString &folder)
+{
+    if (!m_scannerProcess || m_scannerProcess->state() != QProcess::NotRunning)
+        return;
     const auto restoreHidden = QMessageBox::question(
         this, tr("Restore hidden cached photos?"),
         tr("If a cached photo is still present in this folder, should it be made visible in the cache browser?"),
@@ -384,6 +402,8 @@ void CacheBrowserWindow::startScan()
     m_scanOutputBuffer.clear();
     m_scanLogDialog->setWindowTitle(tr("Photo scan log — 0.0 %"));
     m_scanLog->appendPlainText(tr("Scanning folder: %1").arg(folder));
+    m_scanningFolder = folder;
+    m_scanCompleted = false;
     m_pauseResumeButton->setText(tr("Pause"));
     m_pauseResumeButton->setEnabled(true);
     m_stopScanButton->setEnabled(true);
@@ -404,7 +424,10 @@ void CacheBrowserWindow::appendScanOutput(const QString &output)
         m_scanOutputBuffer.remove(0, newline + 1);
         if (line.endsWith(QLatin1Char('\r')))
             line.chop(1);
-        if (line.startsWith(QStringLiteral("MovedMatch:\t"))) {
+        if (line.startsWith(QStringLiteral("Scan complete."))) {
+            m_scanCompleted = true;
+            m_scanLog->appendPlainText(line);
+        } else if (line.startsWith(QStringLiteral("MovedMatch:\t"))) {
             const QStringList fields = line.split(QLatin1Char('\t'));
             if (fields.size() >= 5 && m_scannerProcess && m_scannerProcess->state() != QProcess::NotRunning) {
                 const QString oldPath = fields.at(1);

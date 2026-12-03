@@ -27,7 +27,7 @@ Browse by **year → month**, ordered by either **shooting date** or **file crea
 
 ## An on-demand cache
 
-The cache works when you ask Photo Snap to use it. Opening the library reads the catalog, and choosing **Scan folder** checks the selected folder and its subfolders for photos to add or relink. Photo Snap does not continuously watch folders, monitor drives, or scan files in the background. It uses no ongoing file-monitoring work while you are not using these features.
+The cache works when you ask Photo Snap to use it. Opening the library reads the catalog, and **Scan folder** opens the saved scan-folder list. Add a folder there, then select it to scan or rescan its subfolders for photos to add or relink. The list records when each scan last completed. Removing a folder removes its photos from the catalog, but does not delete the original files. Photo Snap does not continuously watch folders, monitor drives, or scan files in the background.
 
 For each photo, the cache records its path, metadata, thumbnail, and a SHA-256 content hash. A scan checks the path first. If a photo with the same hash is found elsewhere and the cached original path no longer exists, Photo Snap asks whether to relink it and apply the detected folder change to other matching entries. If the original still exists, the incoming copy is skipped as a duplicate. This lets you move or reorganize folders and update the library by scanning them, without manually rebuilding the catalog.
 
@@ -52,7 +52,7 @@ Open a photo from the command line, or launch Photo Snap and press **Ctrl+O**:
 photo-snap /path/to/photo.jpg
 ```
 
-Use **Open library** in the image title bar or press **Ctrl+Shift+B** to browse the local catalog. Choose **Scan folder** in the library title bar to add photos from a folder and its subfolders. Scanning skips photos already at their cached paths, detects moved photos by content hash, and builds thumbnails for new readable images.
+Use **Open library** in the image title bar or press **Ctrl+Shift+B** to browse the local catalog. Choose **Scan folder** in the library title bar to manage saved scan folders. Use **Add folder** to register a folder, then select it and choose **Rescan** to add photos from it and its subfolders. Scanning skips photos already at their cached paths, detects moved photos by content hash, and builds thumbnails for new readable images.
 
 Useful shortcuts:
 
@@ -70,7 +70,7 @@ Useful shortcuts:
 
 ## Your files stay yours
 
-Photo Snap keeps its cache in a per-user SQLite database named `image-cache.sqlite` under the operating system’s application data directory. Use **Settings → Reveal database in file explorer** to open its folder for backup. It stores paths, metadata, SHA-256 hashes, and 128 × 128 PNG thumbnails, not full copies of the photos. A small local service shares the cache between Photo Snap processes while Photo Snap is running.
+Photo Snap keeps its cache in a per-user SQLite database named `image-cache.sqlite` under the operating system’s application data directory. Use **Settings → Reveal database in file explorer** to open its folder for backup. It stores scan-folder paths and last-completed times, photo paths, metadata, SHA-256 hashes, and 128 × 128 PNG thumbnails, not full copies of the photos. A small local service shares the cache between Photo Snap processes while Photo Snap is running.
 
 As a planning estimate, the cache uses about **0.37% of the total photo archive size**. For **1 TB of photos, reserve roughly 4 GB** for previews and metadata so the library has room to run smoothly. Actual cache size varies with the number and type of photos.
 
