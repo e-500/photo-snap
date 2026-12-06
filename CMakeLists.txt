@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(PhotoSnap VERSION 1.1.0 LANGUAGES CXX)
+project(PhotoSnap VERSION 1.1.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -86,7 +86,11 @@ if(QT_VERSION_MAJOR EQUAL 6 AND COMMAND qt_add_qml_module)
 endif()
 
 if(APPLE)
-    set_target_properties(photo-snap PROPERTIES MACOSX_BUNDLE_ICON_FILE photosnap.icns)
+    set_target_properties(photo-snap PROPERTIES
+        MACOSX_BUNDLE_ICON_FILE photosnap.icns
+        MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
+        MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
+    )
 endif()
 
 target_link_libraries(photo-snap PRIVATE

@@ -39,11 +39,11 @@ jobs:
             -srcfolder output/photo-snap.app \
             -ov \
             -format UDZO \
-            output/Photo-Snap.dmg
+            output/Photo-Snap-1.1.1.dmg
 
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v4
         with:
           name: photo-snap-macos
-          path: output/Photo-Snap.dmg
+          path: output/Photo-Snap-1.1.1.dmg
           if-no-files-found: error
