@@ -313,6 +313,7 @@ CacheBrowserWindow::CacheBrowserWindow(ImageCache *cache, QWidget *parent)
     connect(m_stopScanButton, &QPushButton::clicked, this, [this]() {
         if (!m_scannerProcess || m_scannerProcess->state() == QProcess::NotRunning)
             return;
+        m_scanQueue.clear();
         m_scannerProcess->write("stop\n");
         m_stopScanButton->setEnabled(false);
         m_pauseResumeButton->setEnabled(false);
@@ -334,8 +335,6 @@ CacheBrowserWindow::CacheBrowserWindow(ImageCache *cache, QWidget *parent)
             appendScanOutput(output + QLatin1Char('\n'));
         if (!error.isEmpty())
             m_scanLog->appendPlainText(error);
-        m_scanButton->setEnabled(true);
-        m_scanButton->setText(tr("Scan folder"));
         m_pauseResumeButton->setEnabled(false);
         m_pauseResumeButton->setText(tr("Pause"));
         m_stopScanButton->setEnabled(false);
@@ -347,25 +346,24 @@ CacheBrowserWindow::CacheBrowserWindow(ImageCache *cache, QWidget *parent)
             if (!m_cache->markScanFolderCompleted(m_scanningFolder, completedAt))
                 m_scanLog->appendPlainText(tr("Could not save scan completion time: %1").arg(m_cache->errorString()));
             else
-                offerPhotoClustering();
+                m_completedScanInQueue = true;
         }
         m_scanningFolder.clear();
         m_scanCompleted = false;
         if (exitStatus != QProcess::NormalExit || exitCode != 0) {
             m_scanLog->appendPlainText(tr("Scanner exited with code %1.").arg(exitCode));
         }
+        startNextScanFolder();
     });
     connect(m_scannerProcess, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         if (error != QProcess::FailedToStart)
             return;
-        m_scanButton->setEnabled(true);
-        m_scanButton->setText(tr("Scan folder"));
-        m_pauseResumeButton->setEnabled(false);
-        m_stopScanButton->setEnabled(false);
+        m_scanQueue.clear();
         m_scanningFolder.clear();
         m_scanCompleted = false;
         m_scanLog->appendPlainText(tr("Could not start scanner: %1").arg(m_scannerProcess->errorString()));
         m_scanLogDialog->show();
+        startNextScanFolder();
     });
 
 }
@@ -376,19 +374,15 @@ void CacheBrowserWindow::startScan()
         return;
 
     ScanFolderDialog dialog(m_cache, this);
-    connect(&dialog, &ScanFolderDialog::scanRequested, this, &CacheBrowserWindow::startScanPath);
+    connect(&dialog, &ScanFolderDialog::scanRequested, this, &CacheBrowserWindow::startScanPaths);
     dialog.exec();
     refresh();
 }
 
-void CacheBrowserWindow::startScanPath(const QString &folder)
+void CacheBrowserWindow::startScanPaths(const QStringList &folders)
 {
-    if (!m_scannerProcess || m_scannerProcess->state() != QProcess::NotRunning)
+    if (!m_scannerProcess || m_scannerProcess->state() != QProcess::NotRunning || folders.isEmpty())
         return;
-    const auto restoreHidden = QMessageBox::question(
-        this, tr("Restore hidden cached photos?"),
-        tr("If a cached photo is still present in this folder, should it be made visible in the cache browser?"),
-        QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
 
 #ifdef Q_OS_WIN
     const QString scannerName = QStringLiteral("photo-snap-cache-scanner.exe");
@@ -403,10 +397,47 @@ void CacheBrowserWindow::startScanPath(const QString &folder)
         return;
     }
 
+    m_scanQueue = folders;
+    m_completedScanInQueue = false;
+    m_scanLog->clear();
+    m_scanOutputBuffer.clear();
+    m_scanLogDialog->setWindowTitle(tr("Photo scan log — 0.0 %"));
+    startNextScanFolder();
+}
+
+void CacheBrowserWindow::startNextScanFolder()
+{
+    if (!m_scannerProcess || m_scannerProcess->state() != QProcess::NotRunning)
+        return;
+    if (m_scanQueue.isEmpty()) {
+        m_scanButton->setEnabled(true);
+        m_scanButton->setText(tr("Scan folder"));
+        m_pauseResumeButton->setEnabled(false);
+        m_pauseResumeButton->setText(tr("Pause"));
+        m_stopScanButton->setEnabled(false);
+        if (m_completedScanInQueue)
+            offerPhotoClustering();
+        m_completedScanInQueue = false;
+        return;
+    }
+
+    const QString folder = m_scanQueue.takeFirst();
+    const auto restoreHidden = QMessageBox::question(
+        this, tr("Restore hidden cached photos?"),
+        tr("If a cached photo is still present in this folder, should it be made visible in the cache browser?"),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
+
+#ifdef Q_OS_WIN
+    const QString scannerName = QStringLiteral("photo-snap-cache-scanner.exe");
+#else
+    const QString scannerName = QStringLiteral("photo-snap-cache-scanner");
+#endif
+    QDir applicationDirectory(QCoreApplication::applicationDirPath());
+    const QString scannerPath = applicationDirectory.filePath(scannerName);
+
     m_scanButton->setEnabled(false);
     m_scanButton->setText(tr("Scanning…"));
     m_scanPaused = false;
-    m_scanLog->clear();
     m_scanOutputBuffer.clear();
     m_scanLogDialog->setWindowTitle(tr("Photo scan log — 0.0 %"));
     m_scanLog->appendPlainText(tr("Scanning folder: %1").arg(folder));

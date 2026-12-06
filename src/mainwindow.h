@@ -23,17 +23,21 @@
 #include "core/PreviewRenderer.h"
 
 #include <QMainWindow>
+#include <QByteArray>
+#include <QCache>
+#include <QImage>
 #include <QPair>
 #include <QPixmap>
 #include <QThreadPool>
 #include <QStringList>
 #include <QVector>
 
+#include <atomic>
+
 class QAction;
 class QButtonGroup;
 class CacheBrowserWindow;
 class AdjustmentPanel;
-class QImage;
 class QUndoStack;
 class QLabel;
 class PhotoView;
@@ -78,6 +82,14 @@ private slots:
     void exportImage();
 
 private:
+    struct PrefetchedImage
+    {
+        QImage image;
+        QByteArray format;
+        qint64 fileSize = 0;
+        qint64 modifiedMs = 0;
+    };
+
     enum class DetailPanel {
         None,
         Rotate,
@@ -103,6 +115,7 @@ private:
     void schedulePreview();
     void updateDocumentTitle();
     void syncAdjustmentPanel();
+    void prefetchAdjacentImages();
     QStringList imagesInCurrentFolder() const;
     QString imageFilter() const;
     void openImageWithPreview(const QString &path, const QImage &thumbnail);
@@ -171,4 +184,7 @@ private:
     QVector<QPair<QAction *, bool>> m_savedImageLoadActions;
     QVector<QPair<QWidget *, bool>> m_savedImageLoadWidgets;
     QThreadPool m_imageLoadPool;
+    QCache<QString, PrefetchedImage> m_prefetchedImages;
+    QThreadPool m_prefetchPool;
+    std::atomic<quint64> m_prefetchGeneration{0};
 };

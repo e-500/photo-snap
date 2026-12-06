@@ -75,7 +75,8 @@ private:
     void deleteSelectedImages();
     void checkScrollPrefetch();
     void appendScanOutput(const QString &output);
-    void startScanPath(const QString &folder);
+    void startScanPaths(const QStringList &folders);
+    void startNextScanFolder();
     void offerPhotoClustering();
 
     ImageCache *m_cache = nullptr;
@@ -93,6 +94,8 @@ private:
     bool m_scanPaused = false;
     QString m_scanningFolder;
     bool m_scanCompleted = false;
+    QStringList m_scanQueue;
+    bool m_completedScanInQueue = false;
     ImageDateMode m_dateMode = ImageDateMode::ShootingDate;
     SelectedImages m_selectedImages;
     QVector<YearPane *> m_yearPanes;

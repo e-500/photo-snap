@@ -19,6 +19,7 @@
 #pragma once
 
 #include <QDialog>
+#include <QStringList>
 
 class ImageCache;
 class QPushButton;
@@ -32,14 +33,14 @@ public:
     explicit ScanFolderDialog(ImageCache *cache, QWidget *parent = nullptr);
 
 signals:
-    void scanRequested(const QString &path);
+    void scanRequested(const QStringList &paths);
 
 private:
     void refreshFolders();
     void updateSelectionButtons();
     void addFolder();
     void removeSelectedFolder();
-    void scanSelectedFolder();
+    void scanSelectedFolders();
 
     ImageCache *m_cache = nullptr;
     QTableWidget *m_foldersTable = nullptr;

@@ -64,13 +64,13 @@ ScanFolderDialog::ScanFolderDialog(ImageCache *cache, QWidget *parent)
     layout->addLayout(buttons);
 
     connect(addButton, &QPushButton::clicked, this, &ScanFolderDialog::addFolder);
-    connect(m_scanButton, &QPushButton::clicked, this, &ScanFolderDialog::scanSelectedFolder);
+    connect(m_scanButton, &QPushButton::clicked, this, &ScanFolderDialog::scanSelectedFolders);
     connect(m_removeButton, &QPushButton::clicked, this, &ScanFolderDialog::removeSelectedFolder);
     connect(closeButton, &QPushButton::clicked, this, &QDialog::reject);
     connect(m_foldersTable, &QTableWidget::itemSelectionChanged,
             this, &ScanFolderDialog::updateSelectionButtons);
-    connect(m_foldersTable, &QTableWidget::cellDoubleClicked,
-            this, [this](int, int) { scanSelectedFolder(); });
+    connect(m_foldersTable, &QTableWidget::itemChanged,
+            this, &ScanFolderDialog::updateSelectionButtons);
     refreshFolders();
 }
 
@@ -87,6 +87,9 @@ void ScanFolderDialog::refreshFolders()
     for (qsizetype row = 0; row < folders.size(); ++row) {
         const ScanFolder &folder = folders.at(row);
         auto *pathItem = new QTableWidgetItem(folder.path);
+        pathItem->setFlags(pathItem->flags() | Qt::ItemIsUserCheckable);
+        pathItem->setCheckState(Qt::Unchecked);
+        pathItem->setToolTip(tr("Rescan"));
         pathItem->setData(Qt::UserRole, folder.path);
         auto *dateItem = new QTableWidgetItem;
         if (folder.lastCompletedScan.isEmpty()) {
@@ -108,9 +111,16 @@ void ScanFolderDialog::refreshFolders()
 
 void ScanFolderDialog::updateSelectionButtons()
 {
-    const bool hasSelection = !m_foldersTable->selectedItems().isEmpty();
-    m_scanButton->setEnabled(hasSelection);
-    m_removeButton->setEnabled(hasSelection);
+    bool hasCheckedFolder = false;
+    for (int row = 0; row < m_foldersTable->rowCount(); ++row) {
+        const QTableWidgetItem *item = m_foldersTable->item(row, 0);
+        if (item && item->checkState() == Qt::Checked) {
+            hasCheckedFolder = true;
+            break;
+        }
+    }
+    m_scanButton->setEnabled(hasCheckedFolder);
+    m_removeButton->setEnabled(m_foldersTable->currentRow() >= 0);
 }
 
 void ScanFolderDialog::addFolder()
@@ -128,6 +138,7 @@ void ScanFolderDialog::addFolder()
     refreshFolders();
     for (int row = 0; row < m_foldersTable->rowCount(); ++row) {
         if (m_foldersTable->item(row, 0)->data(Qt::UserRole).toString() == path) {
+            m_foldersTable->item(row, 0)->setCheckState(Qt::Checked);
             m_foldersTable->selectRow(row);
             break;
         }
@@ -155,12 +166,16 @@ void ScanFolderDialog::removeSelectedFolder()
     refreshFolders();
 }
 
-void ScanFolderDialog::scanSelectedFolder()
+void ScanFolderDialog::scanSelectedFolders()
 {
-    const int row = m_foldersTable->currentRow();
-    if (row < 0)
+    QStringList paths;
+    for (int row = 0; row < m_foldersTable->rowCount(); ++row) {
+        const QTableWidgetItem *item = m_foldersTable->item(row, 0);
+        if (item && item->checkState() == Qt::Checked)
+            paths.append(item->data(Qt::UserRole).toString());
+    }
+    if (paths.isEmpty())
         return;
-    const QString path = m_foldersTable->item(row, 0)->data(Qt::UserRole).toString();
-    emit scanRequested(path);
+    emit scanRequested(paths);
     accept();
 }

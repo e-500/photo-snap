@@ -84,6 +84,7 @@
 #include <utility>
 
 namespace {
+constexpr int PrefetchCacheLimitKb = 256 * 1024;
 
 QIcon copyIcon()
 {
@@ -238,6 +239,9 @@ bool cropRectsNearlyEqual(const QRectF &first, const QRectF &second)
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
 {
+    m_prefetchedImages.setMaxCost(PrefetchCacheLimitKb);
+    m_prefetchPool.setMaxThreadCount(1);
+
     setWindowTitle(QStringLiteral("Photo Snap"));
     resize(1100, 760);
     setMinimumSize(520, 360);
@@ -755,12 +759,28 @@ void MainWindow::chooseImage()
 
 void MainWindow::openImage(const QString &path)
 {
-    QImageReader reader(path);
-    reader.setAutoTransform(true);
-    const QImage image = reader.read();
+    const QString absolutePath = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    const QFileInfo fileInfo(absolutePath);
+    QImage image;
+    QByteArray format;
+    if (PrefetchedImage *prefetched = m_prefetchedImages.object(absolutePath)) {
+        if (fileInfo.exists() && fileInfo.size() == prefetched->fileSize &&
+            fileInfo.lastModified().toMSecsSinceEpoch() == prefetched->modifiedMs) {
+            image = prefetched->image;
+            format = prefetched->format;
+        } else {
+            m_prefetchedImages.remove(absolutePath);
+        }
+    }
     if (image.isNull()) {
-        showImageOpenError(path, reader.errorString());
-        return;
+        QImageReader reader(absolutePath);
+        reader.setAutoTransform(true);
+        image = reader.read();
+        format = reader.format();
+        if (image.isNull()) {
+            showImageOpenError(absolutePath, reader.errorString());
+            return;
+        }
     }
 
     if (!prepareToOpenImage())
@@ -769,7 +789,7 @@ void MainWindow::openImage(const QString &path)
         ++m_imageLoadRequestId;
         setImageLoading(false);
     }
-    finishOpeningImage(path, image, reader.format());
+    finishOpeningImage(absolutePath, image, format);
 }
 
 void MainWindow::openImageWithPreview(const QString &path, const QImage &thumbnail)
@@ -890,6 +910,7 @@ void MainWindow::finishOpeningImage(const QString &path, const QImage &image, co
     };
     statusBar()->showMessage(details.join(QStringLiteral("  ·  ")));
     updateNavigationActions();
+    prefetchAdjacentImages();
 }
 
 void MainWindow::showImageOpenError(const QString &path, const QString &error)
@@ -952,6 +973,74 @@ void MainWindow::setImageLoading(bool loading)
         state.first->setEnabled(state.second);
     m_savedImageLoadActions.clear();
     m_savedImageLoadWidgets.clear();
+}
+
+void MainWindow::prefetchAdjacentImages()
+{
+   const quint64 generation = m_prefetchGeneration.fetch_add(1, std::memory_order_relaxed) + 1;
+   QStringList adjacentPaths;
+   const QStringList files = imagesInCurrentFolder();
+   if (files.size() > 1) {
+       const QString currentName = QFileInfo(m_currentPath).fileName();
+       const int currentIndex = files.indexOf(currentName, Qt::CaseInsensitive);
+       if (currentIndex >= 0) {
+           const int previousIndex = currentIndex == 0 ? files.size() - 1 : currentIndex - 1;
+           const int nextIndex = currentIndex == files.size() - 1 ? 0 : currentIndex + 1;
+           const QDir directory(QFileInfo(m_currentPath).absolutePath());
+           for (const int index : {previousIndex, nextIndex}) {
+               const QString path = QDir::cleanPath(
+                   QFileInfo(directory.filePath(files.at(index))).absoluteFilePath());
+               if (!adjacentPaths.contains(path))
+                   adjacentPaths.append(path);
+           }
+       }
+   }
+
+   for (const QString &cachedPath : m_prefetchedImages.keys()) {
+       if (!adjacentPaths.contains(cachedPath))
+           m_prefetchedImages.remove(cachedPath);
+   }
+
+   const qint64 maximumBytes = static_cast<qint64>(PrefetchCacheLimitKb) * 1024;
+   for (const QString &path : adjacentPaths) {
+       const QFileInfo fileInfo(path);
+       if (!fileInfo.isFile())
+           continue;
+       const qint64 fileSize = fileInfo.size();
+       const qint64 modifiedMs = fileInfo.lastModified().toMSecsSinceEpoch();
+       if (PrefetchedImage *cached = m_prefetchedImages.object(path)) {
+           if (cached->fileSize == fileSize && cached->modifiedMs == modifiedMs)
+               continue;
+           m_prefetchedImages.remove(path);
+       }
+
+       m_prefetchPool.start(QRunnable::create(
+           [this, generation, path, fileSize, modifiedMs, maximumBytes]() {
+           if (m_prefetchGeneration.load(std::memory_order_relaxed) != generation)
+               return;
+           QImageReader reader(path);
+           reader.setAutoTransform(true);
+           QImage image = reader.read();
+           if (image.isNull())
+               return;
+           const qint64 imageBytes = image.sizeInBytes();
+           if (imageBytes <= 0 || imageBytes > maximumBytes)
+               return;
+           const QByteArray format = reader.format();
+           const int costKb = static_cast<int>((imageBytes + 1023) / 1024);
+           QMetaObject::invokeMethod(this,
+               [this, generation, path, fileSize, modifiedMs, costKb, image, format]() {
+               if (m_prefetchGeneration.load(std::memory_order_relaxed) != generation)
+                   return;
+               const QFileInfo currentFileInfo(path);
+               if (!currentFileInfo.isFile() || currentFileInfo.size() != fileSize ||
+                   currentFileInfo.lastModified().toMSecsSinceEpoch() != modifiedMs)
+                   return;
+               m_prefetchedImages.insert(path,
+                   new PrefetchedImage{image, format, fileSize, modifiedMs}, costKb);
+           }, Qt::QueuedConnection);
+       }));
+   }
 }
 
 QStringList MainWindow::imagesInCurrentFolder() const
