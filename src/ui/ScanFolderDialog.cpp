@@ -29,6 +29,7 @@
 #include <QLocale>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QTableWidget>
 #include <QVBoxLayout>
 
@@ -51,12 +52,16 @@ ScanFolderDialog::ScanFolderDialog(ImageCache *cache, QWidget *parent)
 
     auto *buttons = new QHBoxLayout;
     auto *addButton = new QPushButton(tr("Add folder"), this);
+    auto *selectAllButton = new QPushButton(tr("Select all"), this);
+    auto *selectNoneButton = new QPushButton(tr("Select none"), this);
     m_scanButton = new QPushButton(tr("Rescan"), this);
     m_removeButton = new QPushButton(tr("Remove"), this);
     auto *closeButton = new QPushButton(tr("Close"), this);
     m_scanButton->setEnabled(false);
     m_removeButton->setEnabled(false);
     buttons->addWidget(addButton);
+    buttons->addWidget(selectAllButton);
+    buttons->addWidget(selectNoneButton);
     buttons->addStretch(1);
     buttons->addWidget(m_scanButton);
     buttons->addWidget(m_removeButton);
@@ -64,6 +69,8 @@ ScanFolderDialog::ScanFolderDialog(ImageCache *cache, QWidget *parent)
     layout->addLayout(buttons);
 
     connect(addButton, &QPushButton::clicked, this, &ScanFolderDialog::addFolder);
+    connect(selectAllButton, &QPushButton::clicked, this, [this]() { setAllFoldersChecked(true); });
+    connect(selectNoneButton, &QPushButton::clicked, this, [this]() { setAllFoldersChecked(false); });
     connect(m_scanButton, &QPushButton::clicked, this, &ScanFolderDialog::scanSelectedFolders);
     connect(m_removeButton, &QPushButton::clicked, this, &ScanFolderDialog::removeSelectedFolder);
     connect(closeButton, &QPushButton::clicked, this, &QDialog::reject);
@@ -88,7 +95,7 @@ void ScanFolderDialog::refreshFolders()
         const ScanFolder &folder = folders.at(row);
         auto *pathItem = new QTableWidgetItem(folder.path);
         pathItem->setFlags(pathItem->flags() | Qt::ItemIsUserCheckable);
-        pathItem->setCheckState(Qt::Unchecked);
+        pathItem->setCheckState(Qt::Checked);
         pathItem->setToolTip(tr("Rescan"));
         pathItem->setData(Qt::UserRole, folder.path);
         auto *dateItem = new QTableWidgetItem;
@@ -121,6 +128,17 @@ void ScanFolderDialog::updateSelectionButtons()
     }
     m_scanButton->setEnabled(hasCheckedFolder);
     m_removeButton->setEnabled(m_foldersTable->currentRow() >= 0);
+}
+
+void ScanFolderDialog::setAllFoldersChecked(bool checked)
+{
+    const QSignalBlocker blocker(m_foldersTable);
+    const Qt::CheckState checkState = checked ? Qt::Checked : Qt::Unchecked;
+    for (int row = 0; row < m_foldersTable->rowCount(); ++row) {
+        if (QTableWidgetItem *item = m_foldersTable->item(row, 0))
+            item->setCheckState(checkState);
+    }
+    updateSelectionButtons();
 }
 
 void ScanFolderDialog::addFolder()

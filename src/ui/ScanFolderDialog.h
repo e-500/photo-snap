@@ -38,6 +38,7 @@ signals:
 private:
     void refreshFolders();
     void updateSelectionButtons();
+    void setAllFoldersChecked(bool checked);
     void addFolder();
     void removeSelectedFolder();
     void scanSelectedFolders();
