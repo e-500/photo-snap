@@ -20,40 +20,134 @@
 #include "imagemetadata.h"
 
 #include <QDateTime>
+#include <QColor>
+#include <QComboBox>
+#include <QCompleter>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QEvent>
 #include <QFileInfo>
-#include <QFrame>
+#include <QFormLayout>
 #include <QGridLayout>
 #include <QImage>
 #include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
 #include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
 #include <QPixmap>
 #include <QResizeEvent>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QLocale>
+#include <QHBoxLayout>
 #include <QSizePolicy>
-#include <QSizePolicy>
+#include <QTextEdit>
+#include <QToolButton>
 #include <QVBoxLayout>
 
+#include <cmath>
 #include <functional>
 #include <utility>
 
 namespace {
 constexpr int DatabasePageSize = 1000;
 constexpr int ThumbnailBatchSize = 100;
+constexpr int PhotoLabelButtonHeight = 24;
 
-class ThumbnailLabel final : public QLabel
+QIcon photoLabelIcon(const QColor &color)
+{
+    QPixmap pixmap(16, 16);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    QPainterPath tag;
+    tag.moveTo(1.5, 5);
+    tag.lineTo(8, 1.5);
+    tag.lineTo(14.5, 8);
+    tag.lineTo(8, 14.5);
+    tag.lineTo(1.5, 8);
+    tag.closeSubpath();
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(color);
+    painter.drawPath(tag);
+    painter.setBrush(QColor(32, 35, 41));
+    painter.drawEllipse(QPointF(8.5, 5.3), 1.2, 1.2);
+    return QIcon(pixmap);
+}
+
+void setThumbnailImageStyle(QLabel *imageView, bool selected)
+{
+    imageView->setStyleSheet(selected
+        ? QStringLiteral("border: 2px solid #55aaff; background: #202329;")
+        : QStringLiteral("border: 2px solid #454b55; background: #202329;"));
+}
+
+class ThumbnailTile final : public QWidget
 {
 public:
-    explicit ThumbnailLabel(std::function<void(QWidget *, Qt::KeyboardModifiers)> selectImage,
-                            std::function<void()> openImage, std::function<QString()> toolTip,
+    explicit ThumbnailTile(std::function<void(QWidget *, Qt::KeyboardModifiers)> selectImage,
+                            std::function<void()> openImage,
+                            std::function<void(const PhotoLabelDetails &)> editLabel,
+                            std::function<QString()> toolTip,
                             QWidget *parent = nullptr)
-        : QLabel(parent), m_selectImage(std::move(selectImage)), m_openImage(std::move(openImage)),
-          m_toolTip(std::move(toolTip))
+        : QWidget(parent), m_selectImage(std::move(selectImage)), m_openImage(std::move(openImage)),
+          m_editLabel(std::move(editLabel)), m_toolTip(std::move(toolTip))
     {
+        auto *layout = new QVBoxLayout(this);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(0);
+        m_imageView = new QLabel(this);
+        m_imageView->setAlignment(Qt::AlignCenter);
+        m_imageView->setAttribute(Qt::WA_TransparentForMouseEvents);
+        m_labelButtons = new QWidget(this);
+        m_labelButtonsLayout = new QHBoxLayout(m_labelButtons);
+        m_labelButtonsLayout->setContentsMargins(0, 0, 0, 0);
+        m_labelButtonsLayout->setSpacing(0);
+        m_labelButtons->setFixedHeight(PhotoLabelButtonHeight);
+        layout->addWidget(m_imageView, 1, Qt::AlignCenter);
+        layout->addWidget(m_labelButtons);
         setCursor(Qt::PointingHandCursor);
         setFocusPolicy(Qt::ClickFocus);
+    }
+
+    QLabel *imageView() const { return m_imageView; }
+    void setLabels(const QVector<PhotoLabelDetails> &labels)
+    {
+        while (QLayoutItem *item = m_labelButtonsLayout->takeAt(0)) {
+            delete item->widget();
+            delete item;
+        }
+
+        for (qsizetype index = 0; index < labels.size(); ++index) {
+            const PhotoLabelDetails &label = labels.at(index);
+            auto *button = new QToolButton(m_labelButtons);
+            button->setAutoRaise(true);
+            button->setToolButtonStyle(index == 0 ? Qt::ToolButtonTextBesideIcon : Qt::ToolButtonIconOnly);
+            button->setIcon(photoLabelIcon(QColor(label.color).isValid()
+                ? QColor(label.color) : QColor(QStringLiteral("#c4cbd5"))));
+            button->setIconSize(QSize(16, 16));
+            if (index == 0)
+                button->setText(label.shortText.isEmpty() ? label.guid.left(6) : label.shortText);
+            button->setToolTip(label.shortText.isEmpty() ? label.guid : label.shortText);
+            if (!label.description.isEmpty())
+                button->setToolTip(button->toolTip() + QStringLiteral("\n") + label.description);
+            button->setCursor(Qt::PointingHandCursor);
+            button->setFixedHeight(PhotoLabelButtonHeight);
+            button->setSizePolicy(index == 0 ? QSizePolicy::Preferred : QSizePolicy::Fixed,
+                                  QSizePolicy::Fixed);
+            button->setStyleSheet(QStringLiteral(
+                "QToolButton { color: #c4cbd5; border: 0; padding: 0; }"
+                "QToolButton:hover { color: #ffffff; }"));
+            connect(button, &QToolButton::clicked, this, [this, label]() {
+                if (m_editLabel)
+                    m_editLabel(label);
+            });
+            m_labelButtonsLayout->addWidget(button);
+        }
+        m_labelButtonsLayout->addStretch(1);
+        m_labelButtons->setVisible(!labels.isEmpty());
     }
 
 protected:
@@ -63,7 +157,7 @@ protected:
             setToolTip(m_toolTip());
             m_toolTipLoaded = true;
         }
-        return QLabel::event(event);
+        return QWidget::event(event);
     }
 
     void mousePressEvent(QMouseEvent *event) override
@@ -72,7 +166,7 @@ protected:
             m_selectImage(this, event->modifiers());
             setFocus(Qt::MouseFocusReason);
         }
-        QLabel::mousePressEvent(event);
+        QWidget::mousePressEvent(event);
     }
 
     void mouseDoubleClickEvent(QMouseEvent *event) override
@@ -82,13 +176,17 @@ protected:
             event->accept();
             return;
         }
-        QLabel::mouseDoubleClickEvent(event);
+        QWidget::mouseDoubleClickEvent(event);
     }
 
 private:
     std::function<void(QWidget *, Qt::KeyboardModifiers)> m_selectImage;
     std::function<void()> m_openImage;
+    std::function<void(const PhotoLabelDetails &)> m_editLabel;
     std::function<QString()> m_toolTip;
+    QLabel *m_imageView = nullptr;
+    QWidget *m_labelButtons = nullptr;
+    QHBoxLayout *m_labelButtonsLayout = nullptr;
     bool m_toolTipLoaded = false;
 };
 }
@@ -127,6 +225,7 @@ void ImageLibraryWidget::refresh()
     m_dayHeaders.clear();
     m_thumbnailPaths.clear();
     m_thumbnailEntryIndices.clear();
+    m_thumbnailImageViews.clear();
     m_selectionAnchor = -1;
     m_nextUnloadBoundary = ThumbnailBatchSize;
     while (QLayoutItem *item = m_gridLayout->takeAt(0)) {
@@ -165,9 +264,51 @@ void ImageLibraryWidget::updateSelectionAppearance()
     for (int index = 0; index < m_thumbnails.size(); ++index) {
         const bool selected = m_selection &&
             m_selection->isImageSelected(m_thumbnailPaths.at(index), m_year, m_month);
-        m_thumbnails.at(index)->setStyleSheet(selected
-            ? QStringLiteral("border: 2px solid #55aaff; background: #202329;")
-            : QStringLiteral("border: 2px solid #454b55; background: #202329;"));
+        setThumbnailImageStyle(m_thumbnailImageViews.at(index), selected);
+    }
+}
+
+void ImageLibraryWidget::applyPhotoLabelChange(const QString &imagePath, const QString &oldGuid,
+                                               const PhotoLabelDetails &label, bool assignmentChanged)
+{
+    QVector<bool> changedImages(m_loadedImages.size(), false);
+    for (int imageIndex = 0; imageIndex < m_loadedImages.size(); ++imageIndex) {
+        ImageMetadata &image = m_loadedImages[imageIndex];
+        bool targetLabelFound = false;
+        for (PhotoLabelDetails &currentLabel : image.labels) {
+            if (currentLabel.guid == label.guid) {
+                currentLabel = label;
+                targetLabelFound = true;
+            }
+        }
+
+        if (assignmentChanged && image.path == imagePath) {
+            image.labels.erase(std::remove_if(image.labels.begin(), image.labels.end(),
+                [&oldGuid](const PhotoLabelDetails &currentLabel) {
+                    return currentLabel.guid == oldGuid;
+                }), image.labels.end());
+            if (!targetLabelFound)
+                image.labels.append(label);
+            changedImages[imageIndex] = true;
+        } else {
+            changedImages[imageIndex] = targetLabelFound;
+        }
+
+        if (changedImages.at(imageIndex)) {
+            std::sort(image.labels.begin(), image.labels.end(),
+                [](const PhotoLabelDetails &left, const PhotoLabelDetails &right) {
+                    const int textOrder = QString::compare(left.shortText, right.shortText, Qt::CaseInsensitive);
+                    return textOrder == 0 ? left.guid < right.guid : textOrder < 0;
+                });
+        }
+    }
+
+    for (int thumbnailIndex = 0; thumbnailIndex < m_thumbnails.size(); ++thumbnailIndex) {
+        const int metadataIndex = m_thumbnailEntryIndices.at(thumbnailIndex);
+        if (!changedImages.at(metadataIndex))
+            continue;
+        static_cast<ThumbnailTile *>(m_thumbnails.at(thumbnailIndex))->setLabels(
+            m_loadedImages.at(metadataIndex).labels);
     }
 }
 
@@ -193,19 +334,20 @@ void ImageLibraryWidget::loadMoreThumbnails()
         const QImage thumbnail = QImage::fromData(metadata.thumbnailPng, "PNG");
         if (thumbnail.isNull())
             continue;
-        auto *label = new ThumbnailLabel([this, path = metadata.path](QWidget *widget, Qt::KeyboardModifiers modifiers) {
+        auto *label = new ThumbnailTile([this, path = metadata.path](QWidget *widget, Qt::KeyboardModifiers modifiers) {
             selectThumbnail(widget, path, modifiers);
-        }, [this, path = metadata.path]() {
-            emit openImageRequested(path);
+        }, [this, path = metadata.path, thumbnail]() {
+            emit openImageRequested(path, thumbnail);
+        }, [this, path = metadata.path](const PhotoLabelDetails &label) {
+            editPhotoLabel(path, label);
         }, [this, metadata]() {
             return thumbnailToolTip(metadata);
         }, this);
-        label->setFrameShape(QFrame::NoFrame);
+        label->setLabels(metadata.labels);
         const bool selected = m_selection && m_selection->isImageSelected(metadata.path, m_year, m_month);
-        label->setStyleSheet(selected ? QStringLiteral("border: 2px solid #55aaff; background: #202329;")
-                                      : QStringLiteral("border: 2px solid #454b55; background: #202329;"));
-        label->setAlignment(Qt::AlignCenter);
+        setThumbnailImageStyle(label->imageView(), selected);
         m_thumbnails.append(label);
+        m_thumbnailImageViews.append(label->imageView());
         m_thumbnailImages.append(thumbnail);
         m_thumbnailPaths.append(metadata.path);
         m_thumbnailEntryIndices.append(metadataIndex);
@@ -239,6 +381,173 @@ QString ImageLibraryWidget::thumbnailToolTip(const ImageMetadata &metadata) cons
              QFileInfo(metadata.path).fileName());
 }
 
+void ImageLibraryWidget::editPhotoLabel(const QString &imagePath, const PhotoLabelDetails &label)
+{
+    if (!m_cache) {
+        QMessageBox::warning(this, tr("Could not load photo labels"),
+                             tr("Image cache unavailable."));
+        return;
+    }
+    const QVector<PhotoLabelDetails> availableLabels = m_cache->photoLabels();
+    if (availableLabels.isEmpty()) {
+        QMessageBox::warning(this, tr("Could not load photo labels"),
+                             m_cache->errorString().isEmpty()
+                                 ? tr("No photo labels are available.")
+                                 : m_cache->errorString());
+        return;
+    }
+    const auto currentLabel = std::find_if(
+        availableLabels.cbegin(), availableLabels.cend(),
+        [&label](const PhotoLabelDetails &candidate) { return candidate.guid == label.guid; });
+    if (currentLabel == availableLabels.cend()) {
+        QMessageBox::warning(this, tr("Photo label unavailable"),
+                             tr("The label assignment has changed. Refresh the library and try again."));
+        return;
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Edit photo label"));
+    dialog.resize(420, 420);
+    auto *form = new QFormLayout(&dialog);
+    auto *labelPicker = new QComboBox(&dialog);
+    labelPicker->setEditable(true);
+    labelPicker->setInsertPolicy(QComboBox::NoInsert);
+    labelPicker->setMaxVisibleItems(12);
+    labelPicker->lineEdit()->setPlaceholderText(tr("Search labels by text"));
+    labelPicker->completer()->setCaseSensitivity(Qt::CaseInsensitive);
+    labelPicker->completer()->setFilterMode(Qt::MatchContains);
+    for (const PhotoLabelDetails &availableLabel : availableLabels) {
+        const QString pickerText = availableLabel.shortText.isEmpty()
+            ? availableLabel.guid.left(6) : availableLabel.shortText;
+        labelPicker->addItem(pickerText, availableLabel.guid);
+        labelPicker->setItemData(labelPicker->count() - 1, availableLabel.guid, Qt::ToolTipRole);
+    }
+    labelPicker->setCurrentIndex(labelPicker->findData(currentLabel->guid));
+
+    auto *shortText = new QLineEdit(&dialog);
+    auto *color = new QLineEdit(&dialog);
+    color->setPlaceholderText(QStringLiteral("#RRGGBB"));
+    auto *description = new QTextEdit(&dialog);
+    description->setFixedHeight(72);
+    auto *eventStart = new QLineEdit(&dialog);
+    eventStart->setPlaceholderText(tr("ISO 8601 date and time"));
+    auto *eventEnd = new QLineEdit(&dialog);
+    eventEnd->setPlaceholderText(tr("ISO 8601 date and time"));
+    auto *latitude = new QLineEdit(&dialog);
+    auto *longitude = new QLineEdit(&dialog);
+
+    form->addRow(tr("Label"), labelPicker);
+    form->addRow(tr("Short text"), shortText);
+    form->addRow(tr("Color"), color);
+    form->addRow(tr("Description"), description);
+    form->addRow(tr("Event start"), eventStart);
+    form->addRow(tr("Event end"), eventEnd);
+    form->addRow(tr("Latitude"), latitude);
+    form->addRow(tr("Longitude"), longitude);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+    form->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+
+    const auto loadLabel = [shortText, color, description, eventStart, eventEnd, latitude, longitude](
+                               const PhotoLabelDetails &selectedLabel) {
+        shortText->setText(selectedLabel.shortText);
+        color->setText(selectedLabel.color);
+        description->setPlainText(selectedLabel.description);
+        eventStart->setText(selectedLabel.eventStart);
+        eventEnd->setText(selectedLabel.eventEnd);
+        latitude->setText(selectedLabel.hasGpsPosition
+                              ? QString::number(selectedLabel.gpsLatitude, 'g', 12) : QString());
+        longitude->setText(selectedLabel.hasGpsPosition
+                               ? QString::number(selectedLabel.gpsLongitude, 'g', 12) : QString());
+    };
+    QString detailSourceGuid = currentLabel->guid;
+    connect(labelPicker, qOverload<int>(&QComboBox::currentIndexChanged), &dialog,
+            [&, loadLabel](int index) {
+        if (index < 0 || index >= availableLabels.size()) {
+            detailSourceGuid = currentLabel->guid;
+            loadLabel(*currentLabel);
+            return;
+        }
+        const PhotoLabelDetails &selectedLabel = availableLabels.at(index);
+        detailSourceGuid = selectedLabel.guid;
+        loadLabel(selectedLabel);
+    });
+    loadLabel(*currentLabel);
+
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    const int selectedIndex = labelPicker->currentIndex();
+    const QString selectedText = labelPicker->currentText().trimmed();
+    const bool hasSelection = selectedIndex >= 0 && selectedIndex < availableLabels.size() &&
+        selectedText == labelPicker->itemText(selectedIndex);
+    if (!selectedText.isEmpty() && !hasSelection) {
+        QMessageBox::warning(this, tr("Select a photo label"),
+                             tr("Choose a label from the search results."));
+        return;
+    }
+    if (!hasSelection && detailSourceGuid != currentLabel->guid)
+        loadLabel(*currentLabel);
+
+    const PhotoLabelDetails &sourceLabel = hasSelection
+        ? availableLabels.at(selectedIndex) : *currentLabel;
+    PhotoLabelDetails updated = sourceLabel;
+    updated.shortText = shortText->text();
+    updated.color = color->text().trimmed();
+    updated.description = description->toPlainText();
+    updated.eventStart = eventStart->text().trimmed();
+    updated.eventEnd = eventEnd->text().trimmed();
+    const QColor parsedColor(updated.color);
+    if (!parsedColor.isValid()) {
+        QMessageBox::warning(this, tr("Invalid label color"),
+                             tr("Enter a valid color such as #336699."));
+        return;
+    }
+    updated.color = parsedColor.name(QColor::HexRgb);
+    if ((!updated.eventStart.isEmpty() && !QDateTime::fromString(updated.eventStart, Qt::ISODate).isValid()) ||
+        (!updated.eventEnd.isEmpty() && !QDateTime::fromString(updated.eventEnd, Qt::ISODate).isValid())) {
+        QMessageBox::warning(this, tr("Invalid event date"),
+                             tr("Event dates must use ISO 8601 format."));
+        return;
+    }
+    if (!updated.eventStart.isEmpty() && !updated.eventEnd.isEmpty() &&
+        QDateTime::fromString(updated.eventEnd, Qt::ISODate) <
+            QDateTime::fromString(updated.eventStart, Qt::ISODate)) {
+        QMessageBox::warning(this, tr("Invalid event range"),
+                             tr("Event end must not be earlier than event start."));
+        return;
+    }
+
+    const QString latitudeText = latitude->text().trimmed();
+    const QString longitudeText = longitude->text().trimmed();
+    updated.hasGpsPosition = !latitudeText.isEmpty() || !longitudeText.isEmpty();
+    if (updated.hasGpsPosition) {
+        bool latitudeOk = false;
+        bool longitudeOk = false;
+        updated.gpsLatitude = latitudeText.toDouble(&latitudeOk);
+        updated.gpsLongitude = longitudeText.toDouble(&longitudeOk);
+        if (!latitudeOk || !longitudeOk || !std::isfinite(updated.gpsLatitude) ||
+            !std::isfinite(updated.gpsLongitude) || std::abs(updated.gpsLatitude) > 90.0 ||
+            std::abs(updated.gpsLongitude) > 180.0) {
+            QMessageBox::warning(this, tr("Invalid GPS coordinates"),
+                                 tr("Enter both a valid latitude and longitude, or leave both blank."));
+            return;
+        }
+    }
+    const bool changingAssignment = updated.guid != currentLabel->guid;
+    const bool saved = changingAssignment
+        ? m_cache->reassignPhotoLabel(imagePath, currentLabel->guid, updated)
+        : m_cache->updatePhotoLabel(updated);
+    if (!saved) {
+        QMessageBox::warning(this, changingAssignment
+                                 ? tr("Could not change label assignment")
+                                 : tr("Could not save photo label"),
+                             m_cache->errorString());
+        return;
+    }
+    emit photoLabelChanged(imagePath, currentLabel->guid, updated, changingAssignment);
+}
+
 void ImageLibraryWidget::checkScrollPrefetch()
 {
     if (!isVisible() || m_thumbnails.isEmpty() || !m_scrollArea)
@@ -249,7 +558,7 @@ void ImageLibraryWidget::checkScrollPrefetch()
     if (gridBottom <= viewportRect.top() || gridTop.y() >= viewportRect.bottom())
         return;
 
-    const int rowStride = qMax(1, m_cellSize + m_gridVerticalSpacing);
+    const int rowStride = qMax(1, m_cellSize + PhotoLabelButtonHeight + m_gridVerticalSpacing);
     const int visibleTop = qMax(0, -gridTop.y() - m_gridTopMargin);
     const int visibleBottom = qMax(visibleTop, viewportRect.bottom() - gridTop.y() - m_gridTopMargin);
     const int firstRow = visibleTop / rowStride;
@@ -267,7 +576,7 @@ void ImageLibraryWidget::checkScrollPrefetch()
             continue;
         m_thumbnailImages[index] = image;
         const int innerSize = qMax(1, m_cellSize - 4);
-        m_thumbnails.at(index)->setPixmap(QPixmap::fromImage(image.scaled(
+        m_thumbnailImageViews.at(index)->setPixmap(QPixmap::fromImage(image.scaled(
             innerSize, innerSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)));
     }
 
@@ -284,7 +593,7 @@ void ImageLibraryWidget::checkScrollPrefetch()
             if (index < 0 || m_thumbnailImages.at(index).isNull())
                 continue;
             m_thumbnailImages[index] = QImage();
-            m_thumbnails.at(index)->clear();
+            m_thumbnailImageViews.at(index)->clear();
         }
         m_nextUnloadBoundary += ThumbnailBatchSize;
     }
@@ -302,7 +611,7 @@ void ImageLibraryWidget::arrangeThumbnails()
     m_emptyLabel->hide();
     for (QLabel *header : m_dayHeaders)
         m_gridLayout->removeWidget(header);
-    for (QLabel *thumbnail : m_thumbnails)
+    for (QWidget *thumbnail : m_thumbnails)
         m_gridLayout->removeWidget(thumbnail);
     int left = 0, top = 0, right = 0, bottom = 0;
     m_gridLayout->getContentsMargins(&left, &top, &right, &bottom);
@@ -316,12 +625,12 @@ void ImageLibraryWidget::arrangeThumbnails()
     const int minCellWidth = imageSize + borderWidth * 2;
     m_columns = qMax(1, (availableWidth + gap) / (minCellWidth + gap));
     m_cellSize = qMax(minCellWidth, (availableWidth - gap * (m_columns - 1)) / m_columns);
-    const int innerSize = m_cellSize - borderWidth * 2;
+    const int innerSize = qMax(1, m_cellSize - 4);
     int row = 0;
     int column = 0;
     QString activeDay;
     for (int index = 0; index < m_thumbnails.size(); ++index) {
-        QLabel *label = m_thumbnails.at(index);
+        QWidget *label = m_thumbnails.at(index);
         const ImageMetadata &metadata = m_loadedImages.at(m_thumbnailEntryIndices.at(index));
         const QString dateValue = m_dateMode == ImageDateMode::CreationDate
             ? metadata.creationDateTime : metadata.shootingDateTime;
@@ -352,16 +661,14 @@ void ImageLibraryWidget::arrangeThumbnails()
             column = 0;
             activeDay = dayKey;
         }
-        label->setFixedSize(m_cellSize, m_cellSize);
+        label->setFixedSize(m_cellSize, m_cellSize + PhotoLabelButtonHeight);
         const bool selected = m_selection &&
             m_selection->isImageSelected(m_thumbnailPaths.at(index), m_year, m_month);
-        label->setStyleSheet(selected
-                                 ? QStringLiteral("border: 2px solid #55aaff; background: #202329;")
-                                 : QStringLiteral("border: 2px solid #454b55; background: #202329;"));
+        setThumbnailImageStyle(m_thumbnailImageViews.at(index), selected);
         if (m_thumbnailImages.at(index).isNull()) {
-            label->clear();
+            m_thumbnailImageViews.at(index)->clear();
         } else {
-            label->setPixmap(QPixmap::fromImage(m_thumbnailImages.at(index).scaled(
+            m_thumbnailImageViews.at(index)->setPixmap(QPixmap::fromImage(m_thumbnailImages.at(index).scaled(
                 innerSize, innerSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)));
         }
         m_gridLayout->addWidget(label, row, column);

@@ -19,6 +19,7 @@
 #pragma once
 
 #include <QDockWidget>
+#include <QImage>
 #include <QStringList>
 #include <QVector>
 
@@ -52,7 +53,7 @@ public:
     void clearSelection();
 
 signals:
-    void openImageRequested(const QString &path);
+    void openImageRequested(const QString &path, const QImage &thumbnail);
     void selectionChanged();
 
 protected:
@@ -68,11 +69,14 @@ private:
     void setYearExpanded(YearPane *pane, bool expanded);
     void setMonthExpanded(MonthPane *pane, bool expanded);
     void updateSelectionControls(YearPane *pane = nullptr);
+    void applyPhotoLabelChange(const QString &imagePath, const QString &oldGuid,
+                               const PhotoLabelDetails &label, bool assignmentChanged);
     void hideSelectedImages();
     void deleteSelectedImages();
     void checkScrollPrefetch();
     void appendScanOutput(const QString &output);
     void startScanPath(const QString &folder);
+    void offerPhotoClustering();
 
     ImageCache *m_cache = nullptr;
     QScrollArea *m_scrollArea = nullptr;

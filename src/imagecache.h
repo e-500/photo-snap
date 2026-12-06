@@ -28,6 +28,19 @@ class QLocalServer;
 class QLocalSocket;
 class QLockFile;
 
+struct PhotoLabelDetails
+{
+    QString guid;
+    QString color;
+    QString shortText;
+    QString description;
+    QString eventStart;
+    QString eventEnd;
+    bool hasGpsPosition = false;
+    double gpsLatitude = 0.0;
+    double gpsLongitude = 0.0;
+};
+
 struct ImageMetadata
 {
     QString path;
@@ -40,8 +53,14 @@ struct ImageMetadata
     bool hasGpsPosition = false;
     double gpsLatitude = 0.0;
     double gpsLongitude = 0.0;
+    QVector<PhotoLabelDetails> labels;
     QByteArray thumbnailPng;
     QByteArray contentHash;
+};
+
+struct PhotoLabel : PhotoLabelDetails
+{
+    QStringList imagePaths;
 };
 
 struct ScanFolder
@@ -88,8 +107,12 @@ public:
     bool addScanFolder(const QString &path);
     bool removeScanFolder(const QString &path);
     bool markScanFolderCompleted(const QString &path, const QString &completedAt);
+    QVector<PhotoLabelDetails> photoLabels();
     bool updateImageShootingDateTime(const QString &path, const QString &dateTime,
                                     const QString &updateDateTime = QString());
+    bool replacePhotoLabels(const QVector<PhotoLabel> &labels);
+    bool updatePhotoLabel(const PhotoLabelDetails &label);
+    bool reassignPhotoLabel(const QString &imagePath, const QString &oldGuid, const PhotoLabelDetails &newLabel);
     bool isAvailable() const;
     QString databasePath() const;
     QString errorString() const;
@@ -112,6 +135,12 @@ private:
     bool sendRequestToService(const QByteArray &request, QByteArray *response);
     void acceptConnections();
     void handleClient(QLocalSocket *socket, const QByteArray &request);
+    bool writePhotoLabelsToDatabase(const QVector<PhotoLabel> &labels);
+    bool updatePhotoLabelInDatabase(const PhotoLabelDetails &label);
+    QVector<PhotoLabelDetails> readPhotoLabelsFromDatabase();
+    QVector<PhotoLabelDetails> requestPhotoLabelsFromService();
+    bool reassignPhotoLabelInDatabase(const QString &imagePath, const QString &oldGuid,
+                                      const PhotoLabelDetails &newLabel);
 
     QString m_connectionName;
     QString m_databasePath;

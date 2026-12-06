@@ -59,6 +59,8 @@ set(PHOTOSNAP_SOURCES
     src/commands/AdjustmentCommand.h
     src/core/ImageExporter.cpp
     src/core/ImageExporter.h
+    src/core/PhotoClustering.cpp
+    src/core/PhotoClustering.h
 )
 
 if(QT_VERSION_MAJOR EQUAL 6 AND COMMAND qt_add_executable)

@@ -55,6 +55,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMimeData>
+#include <QMetaObject>
 #include <QMessageBox>
 #include <QPixmap>
 #include <QPainter>
@@ -62,6 +63,7 @@
 #include <QPalette>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QRunnable>
 #include <QStandardPaths>
 #include <QSlider>
 #include <QStackedWidget>
@@ -697,11 +699,16 @@ void MainWindow::showCachedImages()
         m_cacheBrowser = new CacheBrowserWindow(&imageCache, this);
         addDockWidget(Qt::RightDockWidgetArea, m_cacheBrowser);
         resizeDocks({m_cacheBrowser}, {420}, Qt::Horizontal);
-        connect(m_cacheBrowser, &CacheBrowserWindow::openImageRequested, this, &MainWindow::openImage);
+        connect(m_cacheBrowser, &CacheBrowserWindow::openImageRequested, this,
+                [this](const QString &path, const QImage &thumbnail) {
+            openImageWithPreview(path, thumbnail);
+        });
         connect(m_cacheBrowser, &CacheBrowserWindow::selectionChanged, this, [this]() {
             const bool hasSelection = m_cacheBrowser->hasSelection();
-            m_copyAction->setEnabled(hasSelection || !m_originalPixmap.isNull());
-            m_editExifButton->setEnabled(hasSelection || !m_currentPath.isEmpty());
+            m_copyAction->setEnabled(!m_imageLoadPending &&
+                                     (hasSelection || !m_originalPixmap.isNull()));
+            m_editExifButton->setEnabled(!m_imageLoadPending &&
+                                         (hasSelection || !m_currentPath.isEmpty()));
         });
         connect(m_cacheBrowser, &QDockWidget::visibilityChanged, this,
                 [this]() { updateLibraryButtonText(); });
@@ -752,33 +759,75 @@ void MainWindow::openImage(const QString &path)
     reader.setAutoTransform(true);
     const QImage image = reader.read();
     if (image.isNull()) {
-        QDialog dialog(this);
-        dialog.setWindowTitle(tr("Unable to open photo"));
-        dialog.setMinimumWidth(460);
-        auto *layout = new QVBoxLayout(&dialog);
-        auto *message = new QLabel(
-            tr("Could not read “%1”.\n%2").arg(QFileInfo(path).fileName(), reader.errorString()), &dialog);
-        message->setWordWrap(true);
-        layout->addWidget(message);
-        layout->addWidget(new QLabel(tr("Full path"), &dialog));
-        auto *pathText = new QPlainTextEdit(&dialog);
-        pathText->setReadOnly(true);
-        pathText->setPlainText(QFileInfo(path).absoluteFilePath());
-        pathText->setLineWrapMode(QPlainTextEdit::WidgetWidth);
-        pathText->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
-        pathText->setMinimumHeight(64);
-        pathText->setMaximumHeight(112);
-        layout->addWidget(pathText);
-        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok, &dialog);
-        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-        layout->addWidget(buttons);
-        dialog.exec();
+        showImageOpenError(path, reader.errorString());
         return;
     }
 
+    if (!prepareToOpenImage())
+        return;
+    if (m_imageLoadPending) {
+        ++m_imageLoadRequestId;
+        setImageLoading(false);
+    }
+    finishOpeningImage(path, image, reader.format());
+}
+
+void MainWindow::openImageWithPreview(const QString &path, const QImage &thumbnail)
+{
+    if (thumbnail.isNull()) {
+        openImage(path);
+        return;
+    }
+    if (!prepareToOpenImage())
+        return;
+
+    const QString absolutePath = QFileInfo(path).absoluteFilePath();
+    const quint64 requestId = ++m_imageLoadRequestId;
+    setImageLoading(true);
+    ++m_previewRequestId;
+    m_activePanel = DetailPanel::None;
+    m_detailPanel->hide();
+    m_view->setPhoto(QPixmap::fromImage(thumbnail));
+    setWindowTitle(QStringLiteral("%1 — Photo Snap").arg(QFileInfo(absolutePath).fileName()));
+    statusBar()->showMessage(tr("Loading %1…").arg(QFileInfo(absolutePath).fileName()));
+
+    m_imageLoadPool.start(QRunnable::create([this, requestId, absolutePath]() {
+        QImageReader reader(absolutePath);
+        reader.setAutoTransform(true);
+        const QImage image = reader.read();
+        const QString error = reader.errorString();
+        const QByteArray format = reader.format();
+        QMetaObject::invokeMethod(this, [this, requestId, absolutePath, image, error, format]() {
+            if (requestId != m_imageLoadRequestId)
+                return;
+            if (image.isNull()) {
+                const QString previousPath = m_pathBeforeImageLoad;
+                const QString previousTitle = m_titleBeforeImageLoad;
+                const QString previousStatus = m_statusBeforeImageLoad;
+                const QPixmap previousPixmap = m_pixmapBeforeImageLoad;
+                m_currentPath = previousPath;
+                if (previousPixmap.isNull())
+                    m_view->clearPhoto();
+                else
+                    m_view->setPhoto(previousPixmap);
+                setWindowTitle(previousTitle);
+                statusBar()->showMessage(previousStatus);
+                setImageLoading(false);
+                updateNavigationActions();
+                showImageOpenError(absolutePath, error);
+                return;
+            }
+            setImageLoading(false);
+            finishOpeningImage(absolutePath, image, format);
+        }, Qt::QueuedConnection);
+    }));
+}
+
+bool MainWindow::prepareToOpenImage()
+{
     if (m_editSessionActive) {
         if (m_view->isCropMode() && !captureCropSelection())
-            return;
+            return false;
         if (!(m_pendingAdjustments == m_editBaseline)) {
             QMessageBox confirmation(this);
             confirmation.setIcon(QMessageBox::Question);
@@ -794,21 +843,25 @@ void MainWindow::openImage(const QString &path)
             confirmation.setDefaultButton(cancelButton);
             confirmation.exec();
             if (confirmation.clickedButton() == cancelButton)
-                return;
+                return false;
             if (confirmation.clickedButton() == confirmButton) {
                 confirmEdits();
                 if (m_editSessionActive)
-                    return;
+                    return false;
             } else if (confirmation.clickedButton() == discardButton) {
                 cancelEdits();
             } else {
-                return;
+                return false;
             }
         } else {
             cancelEdits();
         }
     }
+    return true;
+}
 
+void MainWindow::finishOpeningImage(const QString &path, const QImage &image, const QByteArray &format)
+{
     m_currentPath = QFileInfo(path).absoluteFilePath();
     m_editExifButton->setEnabled(true);
     m_rotatePanelButton->setEnabled(true);
@@ -833,10 +886,72 @@ void MainWindow::openImage(const QString &path)
         QFileInfo(m_currentPath).fileName(),
         QStringLiteral("%1 × %2 px").arg(image.width()).arg(image.height()),
         QLocale().formattedDataSize(QFileInfo(m_currentPath).size()),
-        QString::fromLatin1(reader.format()).toUpper()
+        QString::fromLatin1(format).toUpper()
     };
     statusBar()->showMessage(details.join(QStringLiteral("  ·  ")));
     updateNavigationActions();
+}
+
+void MainWindow::showImageOpenError(const QString &path, const QString &error)
+{
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Unable to open photo"));
+    dialog.setMinimumWidth(460);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *message = new QLabel(
+        tr("Could not read “%1”.\n%2").arg(QFileInfo(path).fileName(), error), &dialog);
+    message->setWordWrap(true);
+    layout->addWidget(message);
+    layout->addWidget(new QLabel(tr("Full path"), &dialog));
+    auto *pathText = new QPlainTextEdit(&dialog);
+    pathText->setReadOnly(true);
+    pathText->setPlainText(QFileInfo(path).absoluteFilePath());
+    pathText->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    pathText->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+    pathText->setMinimumHeight(64);
+    pathText->setMaximumHeight(112);
+    layout->addWidget(pathText);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok, &dialog);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    layout->addWidget(buttons);
+    dialog.exec();
+}
+
+void MainWindow::setImageLoading(bool loading)
+{
+    if (m_imageLoadPending == loading)
+        return;
+    m_imageLoadPending = loading;
+    if (loading) {
+        m_pathBeforeImageLoad = m_currentPath;
+        m_titleBeforeImageLoad = windowTitle();
+        m_statusBeforeImageLoad = statusBar()->currentMessage();
+        m_pixmapBeforeImageLoad = m_originalPixmap;
+        const QList<QAction *> actions = {
+            m_previousAction, m_nextAction, m_rotateAction, m_rotateLeftAction, m_cropAction,
+            m_confirmAction, m_cancelAction, m_copyAction, m_exportAction, m_undoAction, m_redoAction
+        };
+        for (QAction *action : actions) {
+            m_savedImageLoadActions.append({action, action->isEnabled()});
+            action->setEnabled(false);
+        }
+        const QList<QWidget *> widgets = {
+            m_detailPanel, m_editExifButton, m_rotatePanelButton, m_cropPanelButton,
+            m_adjustPanelButton, m_confirmButton, m_cancelButton
+        };
+        for (QWidget *widget : widgets) {
+            m_savedImageLoadWidgets.append({widget, widget->isEnabled()});
+            widget->setEnabled(false);
+        }
+        return;
+    }
+
+    for (const auto &state : std::as_const(m_savedImageLoadActions))
+        state.first->setEnabled(state.second);
+    for (const auto &state : std::as_const(m_savedImageLoadWidgets))
+        state.first->setEnabled(state.second);
+    m_savedImageLoadActions.clear();
+    m_savedImageLoadWidgets.clear();
 }
 
 QStringList MainWindow::imagesInCurrentFolder() const

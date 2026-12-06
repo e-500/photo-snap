@@ -20,9 +20,11 @@
 
 #include "imagecache.h"
 #include "imagelibrarywidget.h"
+#include "core/PhotoClustering.h"
 #include "ui/ScanFolderDialog.h"
 
 #include <QDateTime>
+#include <QDialogButtonBox>
 #include <QGridLayout>
 #include <QFrame>
 #include <QEvent>
@@ -36,12 +38,14 @@
 #include <QFileDialog>
 #include <QFile>
 #include <QFileInfo>
+#include <QFormLayout>
 #include <QImage>
 #include <QLabel>
 #include <QHBoxLayout>
 #include <QLocale>
 #include <QMessageBox>
 #include <QCheckBox>
+#include <QDoubleSpinBox>
 #include <QMouseEvent>
 #include <QIcon>
 #include <QPainter>
@@ -56,6 +60,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSignalBlocker>
+#include <QSpinBox>
 #include <QSizePolicy>
 #include <QSizePolicy>
 #include <QShortcut>
@@ -65,6 +70,7 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <QUuid>
 
 #include <QTimer>
 #include <QTextCursor>
@@ -340,6 +346,8 @@ CacheBrowserWindow::CacheBrowserWindow(ImageCache *cache, QWidget *parent)
             const QString completedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
             if (!m_cache->markScanFolderCompleted(m_scanningFolder, completedAt))
                 m_scanLog->appendPlainText(tr("Could not save scan completion time: %1").arg(m_cache->errorString()));
+            else
+                offerPhotoClustering();
         }
         m_scanningFolder.clear();
         m_scanCompleted = false;
@@ -413,6 +421,101 @@ void CacheBrowserWindow::startScanPath(const QString &folder)
     if (restoreHidden)
         arguments.append(QStringLiteral("--unhide-existing"));
     m_scannerProcess->start(scannerPath, arguments);
+}
+
+void CacheBrowserWindow::offerPhotoClustering()
+{
+    const auto answer = QMessageBox::question(
+        this, tr("Group photos into events?"),
+        tr("The folder scan is complete. Would you like to group photos into events and apply labels?"),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    if (answer != QMessageBox::Yes)
+        return;
+
+    QDialog settings(this);
+    settings.setWindowTitle(tr("Photo clustering settings"));
+    auto *form = new QFormLayout(&settings);
+    auto *gpsRadius = new QDoubleSpinBox(&settings);
+    gpsRadius->setRange(1.0, 100000.0);
+    gpsRadius->setDecimals(0);
+    gpsRadius->setSingleStep(100.0);
+    gpsRadius->setSuffix(tr(" m"));
+    gpsRadius->setValue(500.0);
+    auto *maxGap = new QSpinBox(&settings);
+    maxGap->setRange(1, 168);
+    maxGap->setSuffix(tr(" hours"));
+    maxGap->setValue(12);
+    auto *maxDuration = new QSpinBox(&settings);
+    maxDuration->setRange(1, 720);
+    maxDuration->setSuffix(tr(" hours"));
+    maxDuration->setValue(24);
+    form->addRow(tr("GPS radius"), gpsRadius);
+    form->addRow(tr("Maximum gap between photos"), maxGap);
+    form->addRow(tr("Maximum event duration"), maxDuration);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &settings);
+    form->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &settings, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &settings, &QDialog::reject);
+    if (settings.exec() != QDialog::Accepted)
+        return;
+
+    PhotoClusteringConfig config;
+    config.gpsRadiusMeters = gpsRadius->value();
+    config.maxTimeGapSeconds = static_cast<std::int64_t>(maxGap->value()) * 60 * 60;
+    config.maxEventDurationSeconds = static_cast<std::int64_t>(maxDuration->value()) * 60 * 60;
+
+    constexpr int pageSize = 1000;
+    QVector<PhotoForClustering> photos;
+    int offset = 0;
+    while (true) {
+        const QVector<ImageMetadata> page =
+            m_cache->cachedImagesOrderedByDate(offset, pageSize, QString(), ImageDateMode::ShootingDate);
+        if (page.isEmpty()) {
+            if (!m_cache->errorString().isEmpty()) {
+                QMessageBox::warning(this, tr("Could not load photos for clustering"), m_cache->errorString());
+                return;
+            }
+            break;
+        }
+        for (const ImageMetadata &image : page) {
+            photos.append({image.path, QDateTime::fromString(image.shootingDateTime, Qt::ISODate),
+                           image.hasGpsPosition, image.gpsLatitude, image.gpsLongitude});
+        }
+        offset += page.size();
+        if (page.size() < pageSize)
+            break;
+    }
+
+    if (photos.isEmpty()) {
+        QMessageBox::information(this, tr("No photos to group"),
+                                 tr("There are no visible cached photos to cluster."));
+        return;
+    }
+
+    const QVector<PhotoEvent> events = PhotoClustering::cluster(photos, config);
+    QVector<PhotoLabel> labels;
+    labels.reserve(events.size());
+    for (qsizetype index = 0; index < events.size(); ++index) {
+        const PhotoEvent &event = events.at(index);
+        PhotoLabel label;
+        label.guid = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        label.color = QColor::fromHsv(static_cast<int>((index * 67) % 360), 160, 220).name();
+        label.eventStart = event.eventStart.isValid() ? event.eventStart.toString(Qt::ISODateWithMs) : QString();
+        label.eventEnd = event.eventEnd.isValid() ? event.eventEnd.toString(Qt::ISODateWithMs) : QString();
+        label.hasGpsPosition = event.hasGpsPosition;
+        label.gpsLatitude = event.centerLatitude;
+        label.gpsLongitude = event.centerLongitude;
+        label.imagePaths = event.photoIds;
+        labels.append(std::move(label));
+    }
+
+    if (!m_cache->replacePhotoLabels(labels)) {
+        QMessageBox::warning(this, tr("Could not save photo labels"), m_cache->errorString());
+        return;
+    }
+    refresh();
+    m_scanLog->appendPlainText(tr("Applied %1 event label(s) to %2 photo(s).")
+                                   .arg(labels.size()).arg(photos.size()));
 }
 
 void CacheBrowserWindow::appendScanOutput(const QString &output)
@@ -795,14 +898,17 @@ void CacheBrowserWindow::setMonthExpanded(MonthPane *pane, bool expanded)
         pane->library = new ImageLibraryWidget(m_cache, &m_selectedImages, pane->year, pane->month, m_dateMode,
                                                m_scrollArea, pane->content);
         pane->contentLayout->addWidget(pane->library);
-        connect(pane->library, &ImageLibraryWidget::openImageRequested, this, [this](const QString &path) {
+        connect(pane->library, &ImageLibraryWidget::openImageRequested, this,
+                [this](const QString &path, const QImage &thumbnail) {
             clearSelection();
-            emit openImageRequested(path);
+            emit openImageRequested(path, thumbnail);
         });
         connect(pane->library, &ImageLibraryWidget::selectionChanged, this, [this]() {
             updateSelectionControls();
             emit selectionChanged();
         });
+        connect(pane->library, &ImageLibraryWidget::photoLabelChanged,
+                this, &CacheBrowserWindow::applyPhotoLabelChange);
         pane->library->refresh();
     }
     if (m_scrollPrefetchTimer)
@@ -853,6 +959,18 @@ void CacheBrowserWindow::updateSelectionControls(YearPane *onlyPane)
     }
     for (YearPane *pane : std::as_const(m_yearPanes))
         updatePane(pane);
+}
+
+void CacheBrowserWindow::applyPhotoLabelChange(const QString &imagePath, const QString &oldGuid,
+                                               const PhotoLabelDetails &label, bool assignmentChanged)
+{
+    for (YearPane *yearPane : std::as_const(m_yearPanes)) {
+        for (MonthPane *monthPane : std::as_const(yearPane->months)) {
+            if (monthPane->library) {
+                monthPane->library->applyPhotoLabelChange(imagePath, oldGuid, label, assignmentChanged);
+            }
+        }
+    }
 }
 
 void CacheBrowserWindow::checkScrollPrefetch()

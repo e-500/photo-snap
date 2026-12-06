@@ -30,6 +30,7 @@ class QLabel;
 class QGridLayout;
 class QResizeEvent;
 class QScrollArea;
+class QToolButton;
 
 class ImageLibraryWidget final : public QWidget
 {
@@ -42,9 +43,13 @@ public:
     void checkScrollPrefetch();
     void clearSelection();
     void updateSelectionAppearance();
+    void applyPhotoLabelChange(const QString &imagePath, const QString &oldGuid,
+                               const PhotoLabelDetails &label, bool assignmentChanged);
 
 signals:
-    void openImageRequested(const QString &path);
+    void openImageRequested(const QString &path, const QImage &thumbnail);
+    void photoLabelChanged(const QString &imagePath, const QString &oldGuid,
+                           const PhotoLabelDetails &label, bool assignmentChanged);
     void selectionChanged();
 
 protected:
@@ -56,6 +61,7 @@ private:
     void loadMoreThumbnails();
     void selectThumbnail(QWidget *thumbnail, const QString &path, Qt::KeyboardModifiers modifiers);
     QString thumbnailToolTip(const ImageMetadata &metadata) const;
+    void editPhotoLabel(const QString &imagePath, const PhotoLabelDetails &label);
 
     ImageCache *m_cache = nullptr;
     SelectedImages *m_selection = nullptr;
@@ -68,7 +74,8 @@ private:
     QVector<QString> m_thumbnailPaths;
     QVector<int> m_thumbnailEntryIndices;
     QVector<ImageMetadata> m_loadedImages;
-    QVector<QLabel *> m_thumbnails;
+    QVector<QWidget *> m_thumbnails;
+    QVector<QLabel *> m_thumbnailImageViews;
     QVector<QImage> m_thumbnailImages;
     QHash<QString, QLabel *> m_dayHeaders;
     int m_selectionAnchor = -1;

@@ -23,13 +23,17 @@
 #include "core/PreviewRenderer.h"
 
 #include <QMainWindow>
+#include <QPair>
 #include <QPixmap>
+#include <QThreadPool>
 #include <QStringList>
+#include <QVector>
 
 class QAction;
 class QButtonGroup;
 class CacheBrowserWindow;
 class AdjustmentPanel;
+class QImage;
 class QUndoStack;
 class QLabel;
 class PhotoView;
@@ -101,6 +105,11 @@ private:
     void syncAdjustmentPanel();
     QStringList imagesInCurrentFolder() const;
     QString imageFilter() const;
+    void openImageWithPreview(const QString &path, const QImage &thumbnail);
+    bool prepareToOpenImage();
+    void finishOpeningImage(const QString &path, const QImage &image, const QByteArray &format);
+    void showImageOpenError(const QString &path, const QString &error);
+    void setImageLoading(bool loading);
 
     PhotoView *m_view = nullptr;
     QAction *m_previousAction = nullptr;
@@ -153,4 +162,13 @@ private:
     bool m_wasMaximized = false;
     bool m_editSessionActive = false;
     bool m_cropHasSelection = false;
+    bool m_imageLoadPending = false;
+    quint64 m_imageLoadRequestId = 0;
+    QString m_pathBeforeImageLoad;
+    QString m_titleBeforeImageLoad;
+    QString m_statusBeforeImageLoad;
+    QPixmap m_pixmapBeforeImageLoad;
+    QVector<QPair<QAction *, bool>> m_savedImageLoadActions;
+    QVector<QPair<QWidget *, bool>> m_savedImageLoadWidgets;
+    QThreadPool m_imageLoadPool;
 };

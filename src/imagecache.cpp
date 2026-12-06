@@ -22,6 +22,7 @@
 #include <QDataStream>
 #include <QDir>
 #include <QFileInfo>
+#include <QHash>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QLockFile>
@@ -29,6 +30,7 @@
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QStandardPaths>
+#include <QSet>
 #include <QUuid>
 #include <QVariant>
 
@@ -55,6 +57,10 @@ constexpr quint8 ListScanFoldersRequest = 16;
 constexpr quint8 AddScanFolderRequest = 17;
 constexpr quint8 RemoveScanFolderRequest = 18;
 constexpr quint8 MarkScanFolderCompletedRequest = 19;
+constexpr quint8 ReplacePhotoLabelsRequest = 20;
+constexpr quint8 UpdatePhotoLabelRequest = 21;
+constexpr quint8 ListPhotoLabelsRequest = 22;
+constexpr quint8 ReassignPhotoLabelRequest = 23;
 constexpr quint32 MaximumResponseSize = 256u * 1024u * 1024u;
 
 QByteArray encodeImageList(const QVector<ImageMetadata> &images)
@@ -65,7 +71,13 @@ QByteArray encodeImageList(const QVector<ImageMetadata> &images)
     for (const ImageMetadata &image : images) {
         stream << image.path << image.sizeBytes << image.format << image.shootingDateTime
                << image.creationDateTime << image.updateDateTime
-               << image.hasGpsPosition << image.gpsLatitude << image.gpsLongitude << image.thumbnailPng;
+               << image.hasGpsPosition << image.gpsLatitude << image.gpsLongitude << image.thumbnailPng
+               << static_cast<quint32>(image.labels.size());
+        for (const PhotoLabelDetails &label : image.labels) {
+            stream << label.guid << label.color << label.shortText << label.description
+                   << label.eventStart << label.eventEnd << label.hasGpsPosition
+                   << label.gpsLatitude << label.gpsLongitude;
+        }
     }
     return payload;
 }
@@ -269,6 +281,11 @@ bool ImageCache::openDatabase()
     }
 
     QSqlQuery query(m_databaseHolder->database);
+    if (!query.exec(QStringLiteral("PRAGMA foreign_keys = ON"))) {
+        m_error = query.lastError().text();
+        m_databaseHolder->database.close();
+        return false;
+    }
     if (!query.exec(QStringLiteral(
             "CREATE TABLE IF NOT EXISTS image_cache ("
             "path TEXT PRIMARY KEY, "
@@ -297,6 +314,31 @@ bool ImageCache::openDatabase()
         m_databaseHolder->database.close();
         return false;
     }
+    if (!query.exec(QStringLiteral(
+            "CREATE TABLE IF NOT EXISTS labels ("
+            "guid TEXT PRIMARY KEY, "
+            "color TEXT NOT NULL, "
+            "short_text TEXT NOT NULL, "
+            "description TEXT NOT NULL, "
+            "event_start TEXT, "
+            "event_end TEXT, "
+            "gps_latitude REAL, "
+            "gps_longitude REAL)"))) {
+        m_error = query.lastError().text();
+        m_databaseHolder->database.close();
+        return false;
+    }
+    if (!query.exec(QStringLiteral(
+            "CREATE TABLE IF NOT EXISTS image_labels ("
+            "image_path TEXT NOT NULL, "
+            "label_guid TEXT NOT NULL, "
+            "PRIMARY KEY (image_path, label_guid), "
+            "FOREIGN KEY (image_path) REFERENCES image_cache(path) ON DELETE CASCADE ON UPDATE CASCADE, "
+            "FOREIGN KEY (label_guid) REFERENCES labels(guid) ON DELETE CASCADE)"))) {
+        m_error = query.lastError().text();
+        m_databaseHolder->database.close();
+        return false;
+    }
 
     bool hasThumbnailColumn = false;
     bool hasThumbnailVersionColumn = false;
@@ -309,6 +351,7 @@ bool ImageCache::openDatabase()
         m_databaseHolder->database.close();
         return false;
     }
+    QHash<QString, int> imageIndexByPath;
     while (query.next()) {
         if (query.value(1).toString() == QStringLiteral("thumbnail_png"))
             hasThumbnailColumn = true;
@@ -460,6 +503,7 @@ QVector<ImageMetadata> ImageCache::readImagesFromDatabase(int offset, int limit,
         return images;
     }
 
+    QHash<QString, int> imageIndexByPath;
     while (query.next()) {
         ImageMetadata metadata;
         metadata.path = query.value(0).toString();
@@ -474,8 +518,51 @@ QVector<ImageMetadata> ImageCache::readImagesFromDatabase(int offset, int limit,
             metadata.gpsLongitude = query.value(7).toDouble();
         }
         metadata.thumbnailPng = query.value(8).toByteArray();
+        imageIndexByPath.insert(metadata.path, images.size());
         images.append(std::move(metadata));
     }
+    query.finish();
+
+    constexpr int LabelQueryBatchSize = 400;
+    for (int start = 0; start < images.size(); start += LabelQueryBatchSize) {
+        const int end = qMin(start + LabelQueryBatchSize, images.size());
+        QStringList placeholders;
+        placeholders.reserve(end - start);
+        for (int index = start; index < end; ++index)
+            placeholders.append(QStringLiteral("?"));
+        QSqlQuery labelsQuery(m_databaseHolder->database);
+        labelsQuery.prepare(QStringLiteral(
+            "SELECT il.image_path, l.guid, l.color, l.short_text, l.description, l.event_start, l.event_end, "
+            "l.gps_latitude, l.gps_longitude "
+            "FROM image_labels il JOIN labels l ON l.guid = il.label_guid "
+            "WHERE il.image_path IN (%1) "
+            "ORDER BY il.image_path, l.short_text COLLATE NOCASE, l.guid").arg(placeholders.join(QLatin1Char(','))));
+        for (int index = start; index < end; ++index)
+            labelsQuery.bindValue(index - start, images.at(index).path);
+        if (!labelsQuery.exec()) {
+            m_error = labelsQuery.lastError().text();
+            return {};
+        }
+        while (labelsQuery.next()) {
+            const int imageIndex = imageIndexByPath.value(labelsQuery.value(0).toString(), -1);
+            if (imageIndex < 0)
+                continue;
+            PhotoLabelDetails label;
+            label.guid = labelsQuery.value(1).toString();
+            label.color = labelsQuery.value(2).toString();
+            label.shortText = labelsQuery.value(3).toString();
+            label.description = labelsQuery.value(4).toString();
+            label.eventStart = labelsQuery.value(5).toString();
+            label.eventEnd = labelsQuery.value(6).toString();
+            if (!labelsQuery.value(7).isNull() && !labelsQuery.value(8).isNull()) {
+                label.hasGpsPosition = true;
+                label.gpsLatitude = labelsQuery.value(7).toDouble();
+                label.gpsLongitude = labelsQuery.value(8).toDouble();
+            }
+            images[imageIndex].labels.append(std::move(label));
+        }
+    }
+    m_error.clear();
     return images;
 }
 
@@ -1167,6 +1254,343 @@ bool ImageCache::updateImageShootingDateTime(const QString &path, const QString 
     return true;
 }
 
+bool ImageCache::replacePhotoLabels(const QVector<PhotoLabel> &labels)
+{
+    if (!m_initialized && !initialize())
+        return false;
+    if (!m_isServer) {
+        QByteArray request;
+        QDataStream stream(&request, QIODevice::WriteOnly);
+        stream << ReplacePhotoLabelsRequest << static_cast<quint32>(labels.size());
+        for (const PhotoLabel &label : labels) {
+            stream << label.guid << label.color << label.shortText << label.description
+                   << label.eventStart << label.eventEnd << label.hasGpsPosition
+                   << label.gpsLatitude << label.gpsLongitude
+                   << static_cast<quint32>(label.imagePaths.size());
+            for (const QString &path : label.imagePaths)
+                stream << path;
+        }
+        QByteArray payload;
+        if (!sendRequestToService(request, &payload))
+            return false;
+        QDataStream response(payload);
+        bool success = false;
+        QString error;
+        bool changed = false;
+        response >> success >> error >> changed;
+        m_error = success ? QString() : error;
+        return success;
+    }
+    return writePhotoLabelsToDatabase(labels);
+}
+
+bool ImageCache::updatePhotoLabel(const PhotoLabelDetails &label)
+{
+    if (!m_initialized && !initialize())
+        return false;
+    if (!m_isServer) {
+        QByteArray request;
+        QDataStream stream(&request, QIODevice::WriteOnly);
+        stream << UpdatePhotoLabelRequest << label.guid << label.color << label.shortText << label.description
+               << label.eventStart << label.eventEnd << label.hasGpsPosition
+               << label.gpsLatitude << label.gpsLongitude;
+        QByteArray payload;
+        if (!sendRequestToService(request, &payload))
+            return false;
+        QDataStream response(payload);
+        bool success = false;
+        QString error;
+        bool changed = false;
+        response >> success >> error >> changed;
+        m_error = success ? QString() : error;
+        return success;
+    }
+    return updatePhotoLabelInDatabase(label);
+}
+
+QVector<PhotoLabelDetails> ImageCache::photoLabels()
+{
+    if (!m_initialized && !initialize())
+        return {};
+    if (m_isServer)
+        return readPhotoLabelsFromDatabase();
+
+    QVector<PhotoLabelDetails> labels = requestPhotoLabelsFromService();
+    if (m_error.isEmpty())
+        return labels;
+    if (!startService())
+        return {};
+    if (m_isServer)
+        return readPhotoLabelsFromDatabase();
+    return requestPhotoLabelsFromService();
+}
+
+QVector<PhotoLabelDetails> ImageCache::readPhotoLabelsFromDatabase()
+{
+    QVector<PhotoLabelDetails> labels;
+    QSqlQuery query(m_databaseHolder->database);
+    if (!query.exec(QStringLiteral(
+            "SELECT guid, color, short_text, description, event_start, event_end, gps_latitude, gps_longitude "
+            "FROM labels ORDER BY short_text COLLATE NOCASE, guid"))) {
+        m_error = query.lastError().text();
+        return {};
+    }
+    while (query.next()) {
+        PhotoLabelDetails label;
+        label.guid = query.value(0).toString();
+        label.color = query.value(1).toString();
+        label.shortText = query.value(2).toString();
+        label.description = query.value(3).toString();
+        label.eventStart = query.value(4).toString();
+        label.eventEnd = query.value(5).toString();
+        if (!query.value(6).isNull() && !query.value(7).isNull()) {
+            label.hasGpsPosition = true;
+            label.gpsLatitude = query.value(6).toDouble();
+            label.gpsLongitude = query.value(7).toDouble();
+        }
+        labels.append(std::move(label));
+    }
+    m_error.clear();
+    return labels;
+}
+
+QVector<PhotoLabelDetails> ImageCache::requestPhotoLabelsFromService()
+{
+    QByteArray request;
+    QDataStream requestStream(&request, QIODevice::WriteOnly);
+    requestStream << ListPhotoLabelsRequest;
+    QByteArray payload;
+    if (!sendRequestToService(request, &payload))
+        return {};
+
+    QDataStream response(payload);
+    bool success = false;
+    QString error;
+    quint32 labelCount = 0;
+    response >> success >> error >> labelCount;
+    if (!success) {
+        m_error = error;
+        return {};
+    }
+    if (labelCount > 1000000) {
+        m_error = QStringLiteral("The shared image cache returned an invalid photo-label count.");
+        return {};
+    }
+
+    QVector<PhotoLabelDetails> labels;
+    labels.reserve(static_cast<qsizetype>(labelCount));
+    for (quint32 index = 0; index < labelCount; ++index) {
+        PhotoLabelDetails label;
+        response >> label.guid >> label.color >> label.shortText >> label.description
+                 >> label.eventStart >> label.eventEnd >> label.hasGpsPosition
+                 >> label.gpsLatitude >> label.gpsLongitude;
+        if (response.status() != QDataStream::Ok) {
+            m_error = QStringLiteral("The shared image cache returned invalid photo-label data.");
+            return {};
+        }
+        labels.append(std::move(label));
+    }
+    if (response.status() != QDataStream::Ok) {
+        m_error = QStringLiteral("The shared image cache returned incomplete photo-label data.");
+        return {};
+    }
+    m_error.clear();
+    return labels;
+}
+
+bool ImageCache::reassignPhotoLabel(const QString &imagePath, const QString &oldGuid,
+                                    const PhotoLabelDetails &newLabel)
+{
+    if (!m_initialized && !initialize())
+        return false;
+    if (imagePath.isEmpty() || oldGuid.isEmpty() || newLabel.guid.isEmpty()) {
+        m_error = QStringLiteral("A photo path and both label identifiers are required.");
+        return false;
+    }
+    if (oldGuid == newLabel.guid)
+        return updatePhotoLabel(newLabel);
+    if (m_isServer)
+        return reassignPhotoLabelInDatabase(imagePath, oldGuid, newLabel);
+
+    QByteArray request;
+    QDataStream requestStream(&request, QIODevice::WriteOnly);
+    requestStream << ReassignPhotoLabelRequest << imagePath << oldGuid
+                  << newLabel.guid << newLabel.color << newLabel.shortText << newLabel.description
+                  << newLabel.eventStart << newLabel.eventEnd << newLabel.hasGpsPosition
+                  << newLabel.gpsLatitude << newLabel.gpsLongitude;
+    QByteArray payload;
+    if (!sendRequestToService(request, &payload)) {
+        if (!startService())
+            return false;
+        if (m_isServer)
+            return reassignPhotoLabelInDatabase(imagePath, oldGuid, newLabel);
+        if (!sendRequestToService(request, &payload))
+            return false;
+    }
+
+    QDataStream response(payload);
+    bool success = false;
+    QString error;
+    bool changed = false;
+    response >> success >> error >> changed;
+    if (response.status() != QDataStream::Ok) {
+        m_error = QStringLiteral("The shared image cache returned an invalid label assignment response.");
+        return false;
+    }
+    m_error = error;
+    return success;
+}
+
+bool ImageCache::reassignPhotoLabelInDatabase(const QString &imagePath, const QString &oldGuid,
+                                              const PhotoLabelDetails &newLabel)
+{
+    QSqlDatabase database = m_databaseHolder->database;
+    if (!database.transaction()) {
+        m_error = database.lastError().text();
+        return false;
+    }
+    const auto failTransaction = [&](const QString &error) {
+        database.rollback();
+        m_error = error;
+        return false;
+    };
+
+    if (!updatePhotoLabelInDatabase(newLabel))
+        return failTransaction(m_error);
+
+    QSqlQuery removeAssignment(database);
+    removeAssignment.prepare(QStringLiteral(
+        "DELETE FROM image_labels WHERE image_path=:path AND label_guid=:guid"));
+    removeAssignment.bindValue(QStringLiteral(":path"), imagePath);
+    removeAssignment.bindValue(QStringLiteral(":guid"), oldGuid);
+    if (!removeAssignment.exec())
+        return failTransaction(removeAssignment.lastError().text());
+    if (removeAssignment.numRowsAffected() == 0)
+        return failTransaction(QStringLiteral("The current photo-label assignment no longer exists."));
+
+    QSqlQuery addAssignment(database);
+    addAssignment.prepare(QStringLiteral(
+        "INSERT OR IGNORE INTO image_labels (image_path, label_guid) VALUES (:path, :guid)"));
+    addAssignment.bindValue(QStringLiteral(":path"), imagePath);
+    addAssignment.bindValue(QStringLiteral(":guid"), newLabel.guid);
+    if (!addAssignment.exec())
+        return failTransaction(addAssignment.lastError().text());
+    if (!database.commit()) {
+        m_error = database.lastError().text();
+        database.rollback();
+        return false;
+    }
+    m_error.clear();
+    return true;
+}
+
+bool ImageCache::writePhotoLabelsToDatabase(const QVector<PhotoLabel> &labels)
+{
+    QSet<QString> guids;
+    for (const PhotoLabel &label : labels) {
+        if (label.guid.isEmpty() || label.color.isEmpty() ||
+            (label.hasGpsPosition &&
+             (!std::isfinite(label.gpsLatitude) || !std::isfinite(label.gpsLongitude) ||
+              std::abs(label.gpsLatitude) > 90.0 || std::abs(label.gpsLongitude) > 180.0)) ||
+            guids.contains(label.guid)) {
+            m_error = QStringLiteral("A photo label contains invalid or duplicate data.");
+            return false;
+        }
+        guids.insert(label.guid);
+        for (const QString &path : label.imagePaths) {
+            if (path.isEmpty()) {
+                m_error = QStringLiteral("A photo label contains an empty image path.");
+                return false;
+            }
+        }
+    }
+
+    QSqlDatabase database = m_databaseHolder->database;
+    if (!database.transaction()) {
+        m_error = database.lastError().text();
+        return false;
+    }
+    QSqlQuery query(database);
+    const auto failTransaction = [&](const QString &error) {
+        database.rollback();
+        m_error = error;
+        return false;
+    };
+    if (!query.exec(QStringLiteral("DELETE FROM image_labels")))
+        return failTransaction(query.lastError().text());
+    if (!query.exec(QStringLiteral("DELETE FROM labels")))
+        return failTransaction(query.lastError().text());
+
+    QSqlQuery insertLabel(database);
+    insertLabel.prepare(QStringLiteral(
+        "INSERT INTO labels (guid, color, short_text, description, event_start, event_end, gps_latitude, gps_longitude) "
+        "VALUES (:guid, :color, COALESCE(:short_text, ''), COALESCE(:description, ''), :event_start, :event_end, :latitude, :longitude)"));
+    QSqlQuery insertLink(database);
+    insertLink.prepare(QStringLiteral(
+        "INSERT INTO image_labels (image_path, label_guid) VALUES (:image_path, :label_guid)"));
+    for (const PhotoLabel &label : labels) {
+        insertLabel.bindValue(QStringLiteral(":guid"), label.guid);
+        insertLabel.bindValue(QStringLiteral(":color"), label.color);
+        insertLabel.bindValue(QStringLiteral(":short_text"), label.shortText);
+        insertLabel.bindValue(QStringLiteral(":description"), label.description);
+        insertLabel.bindValue(QStringLiteral(":event_start"), label.eventStart.isEmpty() ? QVariant() : QVariant(label.eventStart));
+        insertLabel.bindValue(QStringLiteral(":event_end"), label.eventEnd.isEmpty() ? QVariant() : QVariant(label.eventEnd));
+        insertLabel.bindValue(QStringLiteral(":latitude"), label.hasGpsPosition ? QVariant(label.gpsLatitude) : QVariant());
+        insertLabel.bindValue(QStringLiteral(":longitude"), label.hasGpsPosition ? QVariant(label.gpsLongitude) : QVariant());
+        if (!insertLabel.exec())
+            return failTransaction(insertLabel.lastError().text());
+        for (const QString &path : label.imagePaths) {
+            insertLink.bindValue(QStringLiteral(":image_path"), path);
+            insertLink.bindValue(QStringLiteral(":label_guid"), label.guid);
+            if (!insertLink.exec())
+                return failTransaction(insertLink.lastError().text());
+        }
+    }
+    if (!database.commit()) {
+        m_error = database.lastError().text();
+        database.rollback();
+        return false;
+    }
+    m_error.clear();
+    return true;
+}
+
+bool ImageCache::updatePhotoLabelInDatabase(const PhotoLabelDetails &label)
+{
+    if (label.guid.isEmpty() || label.color.isEmpty() ||
+        (label.hasGpsPosition &&
+         (!std::isfinite(label.gpsLatitude) || !std::isfinite(label.gpsLongitude) ||
+          std::abs(label.gpsLatitude) > 90.0 || std::abs(label.gpsLongitude) > 180.0))) {
+        m_error = QStringLiteral("The photo label contains invalid data.");
+        return false;
+    }
+
+    QSqlQuery query(m_databaseHolder->database);
+    query.prepare(QStringLiteral(
+        "UPDATE labels SET color=:color, short_text=COALESCE(:short_text, ''), "
+        "description=COALESCE(:description, ''), event_start=NULLIF(:event_start, ''), "
+        "event_end=NULLIF(:event_end, ''), gps_latitude=:latitude, gps_longitude=:longitude "
+        "WHERE guid=:guid"));
+    query.bindValue(QStringLiteral(":color"), label.color);
+    query.bindValue(QStringLiteral(":short_text"), label.shortText);
+    query.bindValue(QStringLiteral(":description"), label.description);
+    query.bindValue(QStringLiteral(":event_start"), label.eventStart);
+    query.bindValue(QStringLiteral(":event_end"), label.eventEnd);
+    query.bindValue(QStringLiteral(":latitude"), label.hasGpsPosition ? QVariant(label.gpsLatitude) : QVariant());
+    query.bindValue(QStringLiteral(":longitude"), label.hasGpsPosition ? QVariant(label.gpsLongitude) : QVariant());
+    query.bindValue(QStringLiteral(":guid"), label.guid);
+    if (!query.exec()) {
+        m_error = query.lastError().text();
+        return false;
+    }
+    if (query.numRowsAffected() == 0) {
+        m_error = QStringLiteral("The photo label no longer exists.");
+        return false;
+    }
+    m_error.clear();
+    return true;
+}
+
 bool ImageCache::sendRequestToService(const QByteArray &request, QByteArray *payload)
 {
     QLocalSocket socket;
@@ -1236,7 +1660,27 @@ bool ImageCache::requestImagesFromService(int offset, int limit, const QString &
         ImageMetadata metadata;
         response >> metadata.path >> metadata.sizeBytes >> metadata.format >> metadata.shootingDateTime
                  >> metadata.creationDateTime >> metadata.updateDateTime
-                 >> metadata.hasGpsPosition >> metadata.gpsLatitude >> metadata.gpsLongitude >> metadata.thumbnailPng;
+                          >> metadata.hasGpsPosition >> metadata.gpsLatitude >> metadata.gpsLongitude >> metadata.thumbnailPng;
+                 quint32 labelCount = 0;
+                 response >> labelCount;
+                 if (response.status() != QDataStream::Ok || labelCount > 10000) {
+                     images->clear();
+                     m_error = QStringLiteral("The shared image cache returned an invalid image-label count.");
+                     return false;
+                 }
+                 metadata.labels.reserve(static_cast<qsizetype>(labelCount));
+                 for (quint32 labelIndex = 0; labelIndex < labelCount; ++labelIndex) {
+                     PhotoLabelDetails label;
+                     response >> label.guid >> label.color >> label.shortText >> label.description
+                              >> label.eventStart >> label.eventEnd >> label.hasGpsPosition
+                              >> label.gpsLatitude >> label.gpsLongitude;
+                     if (response.status() != QDataStream::Ok) {
+                         images->clear();
+                         m_error = QStringLiteral("The shared image cache returned invalid image-label data.");
+                         return false;
+                     }
+                     metadata.labels.append(std::move(label));
+                 }
         if (response.status() != QDataStream::Ok) {
             images->clear();
             m_error = QStringLiteral("The shared image cache returned invalid image data.");
@@ -1618,6 +2062,93 @@ void ImageCache::handleClient(QLocalSocket *socket, const QByteArray &request)
                 error = query.lastError().text();
         }
         payload = encodeAdded(changed, error);
+    } else if (operation == ReplacePhotoLabelsRequest) {
+        quint32 labelCount = 0;
+        requestStream >> labelCount;
+        QVector<PhotoLabel> labels;
+        QString error;
+        if (requestStream.status() != QDataStream::Ok || labelCount > 1000000) {
+            error = QStringLiteral("The cache action sent an invalid photo-label count.");
+        } else {
+            labels.reserve(static_cast<qsizetype>(labelCount));
+            for (quint32 index = 0; index < labelCount; ++index) {
+                PhotoLabel label;
+                quint32 imageCount = 0;
+                requestStream >> label.guid >> label.color >> label.shortText >> label.description
+                              >> label.eventStart >> label.eventEnd >> label.hasGpsPosition
+                              >> label.gpsLatitude >> label.gpsLongitude >> imageCount;
+                if (requestStream.status() != QDataStream::Ok || imageCount > 1000000) {
+                    error = QStringLiteral("The cache action sent invalid photo-label data.");
+                    break;
+                }
+                label.imagePaths.reserve(static_cast<qsizetype>(imageCount));
+                for (quint32 imageIndex = 0; imageIndex < imageCount; ++imageIndex) {
+                    QString path;
+                    requestStream >> path;
+                    if (requestStream.status() != QDataStream::Ok) {
+                        error = QStringLiteral("The cache action sent invalid photo-label image paths.");
+                        break;
+                    }
+                    label.imagePaths.append(std::move(path));
+                }
+                if (!error.isEmpty())
+                    break;
+                labels.append(std::move(label));
+            }
+            if (error.isEmpty() && requestStream.status() != QDataStream::Ok)
+                error = QStringLiteral("The cache action sent incomplete photo-label data.");
+        }
+        bool success = false;
+        if (error.isEmpty()) {
+            success = writePhotoLabelsToDatabase(labels);
+            if (!success)
+                error = m_error;
+        }
+        payload = encodeAdded(success, error);
+    } else if (operation == UpdatePhotoLabelRequest) {
+        PhotoLabelDetails label;
+        requestStream >> label.guid >> label.color >> label.shortText >> label.description
+                      >> label.eventStart >> label.eventEnd >> label.hasGpsPosition
+                      >> label.gpsLatitude >> label.gpsLongitude;
+        bool success = false;
+        QString error;
+        if (requestStream.status() != QDataStream::Ok || label.guid.isEmpty()) {
+            error = QStringLiteral("The cache action sent invalid photo-label details.");
+        } else {
+            success = updatePhotoLabelInDatabase(label);
+            if (!success)
+                error = m_error;
+        }
+        payload = encodeAdded(success, error);
+    } else if (operation == ListPhotoLabelsRequest) {
+        const QVector<PhotoLabelDetails> labels = readPhotoLabelsFromDatabase();
+        const bool success = m_error.isEmpty();
+        QDataStream response(&payload, QIODevice::WriteOnly);
+        response << success << m_error << static_cast<quint32>(labels.size());
+        for (const PhotoLabelDetails &label : labels) {
+            response << label.guid << label.color << label.shortText << label.description
+                     << label.eventStart << label.eventEnd << label.hasGpsPosition
+                     << label.gpsLatitude << label.gpsLongitude;
+        }
+    } else if (operation == ReassignPhotoLabelRequest) {
+        QString imagePath;
+        QString oldGuid;
+        PhotoLabelDetails newLabel;
+        requestStream >> imagePath >> oldGuid
+                      >> newLabel.guid >> newLabel.color >> newLabel.shortText >> newLabel.description
+                      >> newLabel.eventStart >> newLabel.eventEnd >> newLabel.hasGpsPosition
+                      >> newLabel.gpsLatitude >> newLabel.gpsLongitude;
+        bool success = false;
+        QString error;
+        if (requestStream.status() != QDataStream::Ok || imagePath.isEmpty() ||
+            oldGuid.isEmpty() || newLabel.guid.isEmpty()) {
+            error = QStringLiteral("The cache action sent an invalid photo-label assignment.");
+        } else {
+            success = reassignPhotoLabelInDatabase(imagePath, oldGuid, newLabel);
+            if (!success)
+                error = m_error;
+        }
+        payload = encodeAdded(success, error);
     } else if (operation == HideImageRequest || operation == DeleteImageRequest || operation == UnhideImageRequest) {
         QString path;
         requestStream >> path;

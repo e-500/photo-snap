@@ -190,3 +190,16 @@ if(QT_VERSION_MAJOR EQUAL 6 AND TARGET Qt6::QSQLiteDriverPlugin)
     qt_import_plugins(photo-snap-scan-folder-cache-tests INCLUDE Qt6::QSQLiteDriverPlugin)
 endif()
 add_test(NAME photo-snap-scan-folder-cache COMMAND photo-snap-scan-folder-cache-tests)
+
+add_executable(photo-snap-photo-clustering-tests
+    photo_clustering_test.cpp
+    ../src/core/PhotoClustering.cpp
+    ../src/core/PhotoClustering.h
+)
+target_include_directories(photo-snap-photo-clustering-tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(photo-snap-photo-clustering-tests
+    PRIVATE
+        Qt${QT_VERSION_MAJOR}::Core
+        Qt${QT_VERSION_MAJOR}::Test
+)
+add_test(NAME photo-snap-photo-clustering COMMAND photo-snap-photo-clustering-tests)

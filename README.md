@@ -38,6 +38,7 @@ For each photo, the cache records its path, metadata, thumbnail, and a SHA-256 c
 - **Undo and redo edits.** Changes are reversible until the photo is closed or a new photo is opened.
 - **Export at full resolution.** Save the edited image as JPEG, PNG or TIFF while keeping the source file unchanged.
 - **Find photos by date.** Explore collapsed year and month sections using shooting or creation dates.
+- **Group photos into events.** After a successful folder scan, optionally cluster photos using configurable GPS distance, time-gap, and event-duration limits. Photos without GPS are grouped by time separately, without assigning them a location. Each event is saved as a colored label and shown under its photos in the library.
 - **Get a quick preview.** A local SQLite cache stores metadata and small thumbnails; the library loads thumbnail batches as you scroll.
 - **Correct a shooting timestamp.** Edit the EXIF shooting date and time, and Photo Snap updates its catalog entry. This operation writes the metadata to the original image file.
 - **Rotate while viewing.** Turn the current view to inspect an image in the right orientation.
